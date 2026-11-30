@@ -599,19 +599,15 @@ class YouTubeDownloader:
 
                 formats = info.get("formats", []) if info else []
 
-                # Always supersample from up to 4K (2160p) when slicing so 9:16 vertical crops
-                # retain genuine native 1080x1920 / 2160x3840 optical detail without digital zoom blur.
+                # Always supersample from up to 4K (2160p) for 1080p/1440p/4K exports so 9:16 vertical crops
+                # extract a full 1216x2160 native optical patch instead of upscaling a blurry 608x1080 strip.
                 q_low = str(quality or "1080p").lower().strip()
                 if "8k" in q_low or "4320" in q_low:
                     target_h = 4320
-                elif "4k" in q_low or "2160" in q_low:
-                    target_h = 2160
-                elif "1440" in q_low or "2k" in q_low:
-                    target_h = 1440
                 elif "720" in q_low:
-                    target_h = 720
-                else:
                     target_h = 1080
+                else:
+                    target_h = 2160
                 
                 def is_within_target(f):
                     h, w = f.get("height") or 0, f.get("width") or 0

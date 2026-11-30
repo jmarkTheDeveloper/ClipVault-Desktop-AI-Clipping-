@@ -680,23 +680,23 @@ class VideoProcessor:
                 ffmpeg_params = ['-pix_fmt', 'yuv420p', '-threads', safe_cpu_threads, '-rc-lookahead', '12', '-crf', '16', '-maxrate', '40M', '-bufsize', '60M', '-preset', 'ultrafast', '-movflags', '+faststart', *export_scale_params]
         elif is_1440p_export:
             if best_codec == 'h264_qsv':
-                ffmpeg_params = ['-pix_fmt', 'nv12', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M', '-global_quality', '19', '-preset', 'ultrafast', '-movflags', '+faststart', *export_scale_params]
+                ffmpeg_params = ['-pix_fmt', 'nv12', '-b:v', '14M', '-maxrate', '20M', '-bufsize', '28M', '-global_quality', '18', '-preset', 'fast', '-movflags', '+faststart', *export_scale_params]
             elif best_codec == 'h264_nvenc':
-                ffmpeg_params = ['-pix_fmt', 'yuv420p', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M', '-cq', '19', '-rc', 'vbr', '-preset', 'p4', '-movflags', '+faststart', *export_scale_params]
+                ffmpeg_params = ['-pix_fmt', 'yuv420p', '-b:v', '14M', '-maxrate', '20M', '-bufsize', '28M', '-cq', '18', '-rc', 'vbr', '-preset', 'p4', '-movflags', '+faststart', *export_scale_params]
             elif best_codec == 'h264_amf':
-                ffmpeg_params = ['-pix_fmt', 'yuv420p', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M', '-rc', 'cqp', '-qp_i', '19', '-qp_p', '19', '-quality', 'quality', '-movflags', '+faststart', *export_scale_params]
+                ffmpeg_params = ['-pix_fmt', 'yuv420p', '-b:v', '14M', '-maxrate', '20M', '-bufsize', '28M', '-rc', 'cqp', '-qp_i', '18', '-qp_p', '18', '-quality', 'quality', '-movflags', '+faststart', *export_scale_params]
             else:
-                ffmpeg_params = ['-pix_fmt', 'yuv420p', '-threads', safe_cpu_threads, '-rc-lookahead', '15', '-crf', '19', '-maxrate', '16M', '-bufsize', '24M', '-preset', 'ultrafast', '-movflags', '+faststart', *export_scale_params]
+                ffmpeg_params = ['-pix_fmt', 'yuv420p', '-threads', safe_cpu_threads, '-rc-lookahead', '15', '-crf', '18', '-maxrate', '20M', '-bufsize', '28M', '-preset', 'veryfast', '-movflags', '+faststart', *export_scale_params]
         elif not is_720p_export:
             # 1080p FHD high-clarity profile
             if best_codec == 'h264_qsv':
-                ffmpeg_params = ['-pix_fmt', 'nv12', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M', '-global_quality', '18', '-preset', 'ultrafast', '-movflags', '+faststart', *export_scale_params]
+                ffmpeg_params = ['-pix_fmt', 'nv12', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M', '-global_quality', '18', '-preset', 'fast', '-movflags', '+faststart', *export_scale_params]
             elif best_codec == 'h264_nvenc':
-                ffmpeg_params = ['-pix_fmt', 'yuv420p', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M', '-cq', '19', '-rc', 'vbr', '-preset', 'p4', '-movflags', '+faststart', *export_scale_params]
+                ffmpeg_params = ['-pix_fmt', 'yuv420p', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M', '-cq', '18', '-rc', 'vbr', '-preset', 'p4', '-movflags', '+faststart', *export_scale_params]
             elif best_codec == 'h264_amf':
                 ffmpeg_params = ['-pix_fmt', 'yuv420p', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M', '-rc', 'cqp', '-qp_i', '18', '-qp_p', '18', '-quality', 'quality', '-movflags', '+faststart', *export_scale_params]
             else:
-                ffmpeg_params = ['-pix_fmt', 'yuv420p', '-threads', safe_cpu_threads, '-rc-lookahead', '15', '-crf', '18', '-maxrate', '16M', '-bufsize', '24M', '-preset', 'ultrafast', '-movflags', '+faststart', *export_scale_params]
+                ffmpeg_params = ['-pix_fmt', 'yuv420p', '-threads', safe_cpu_threads, '-rc-lookahead', '15', '-crf', '18', '-maxrate', '16M', '-bufsize', '24M', '-preset', 'veryfast', '-movflags', '+faststart', *export_scale_params]
         else:
             # 720p HD standard profile
             if best_codec == 'h264_qsv':
