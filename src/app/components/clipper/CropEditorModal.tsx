@@ -27,6 +27,8 @@ interface CropEditorModalProps {
   setCropTop: React.Dispatch<React.SetStateAction<CropBox>>;
   cropBottom: CropBox;
   setCropBottom: React.Dispatch<React.SetStateAction<CropBox>>;
+  splitRatio?: number;
+  setSplitRatio?: (ratio: number) => void;
   mediaDuration?: number;
   durationMode?: string;
   setDurationMode?: (mode: string) => void;
@@ -62,6 +64,8 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
   setCropTop,
   cropBottom,
   setCropBottom,
+  splitRatio = 50,
+  setSplitRatio,
   mediaDuration = 0,
   durationMode,
   setDurationMode,
@@ -285,6 +289,51 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Adjustable Split-Screen Visibility Ratio (Top vs Bottom) */}
+      {setSplitRatio && (
+        <div className="w-[456px] mx-auto p-2.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">
+              Split Visibility Ratio
+            </span>
+            <span className="text-[11px] font-mono font-bold text-white">
+              Top {Math.round(splitRatio)}% / Bottom {Math.round(100 - splitRatio)}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min="25"
+            max="75"
+            step="1"
+            value={splitRatio}
+            onChange={(e) => setSplitRatio(parseInt(e.target.value, 10))}
+            className="w-full accent-emerald-400 h-1.5 bg-black/60 rounded-lg cursor-pointer"
+          />
+          <div className="grid grid-cols-4 gap-1.5">
+            {[
+              { label: "30 / 70", val: 30, title: "More Gameplay (Bottom)" },
+              { label: "40 / 60", val: 40, title: "Balanced Gaming" },
+              { label: "50 / 50", val: 50, title: "Equal Split" },
+              { label: "65 / 35", val: 65, title: "More Facecam (Top)" },
+            ].map((p) => (
+              <button
+                key={p.val}
+                type="button"
+                title={p.title}
+                onClick={() => setSplitRatio(p.val)}
+                className={`py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer ${
+                  Math.round(splitRatio) === p.val
+                    ? "bg-emerald-500/20 border-emerald-400 text-emerald-300"
+                    : "bg-white/5 border-white/10 text-gray-300 hover:bg-white/10 hover:text-white"
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 456x256 Fixed Canvas Stage for Precise Crop Coordinates */}
       <div className="relative w-[456px] h-[256px] bg-[#111] rounded-2xl overflow-hidden shadow-2xl border border-white/10 ring-2 ring-white/5 mx-auto select-none">

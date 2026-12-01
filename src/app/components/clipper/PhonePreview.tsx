@@ -43,6 +43,8 @@ interface PhonePreviewProps {
   selectedEffectId: string;
   cropTop: CropBox;
   cropBottom: CropBox;
+  splitRatio?: number;
+  setSplitRatio?: (ratio: number) => void;
   mediaDuration?: number;
   durationMode?: string;
   setDurationMode?: (mode: string) => void;
@@ -665,6 +667,8 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
   selectedEffectId,
   cropTop,
   cropBottom,
+  splitRatio = 50,
+  setSplitRatio,
   mediaDuration,
   durationMode,
   setDurationMode,
@@ -1342,13 +1346,16 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                   </div>
                 </div>
               ) : layout === "custom_split" ? (
-                /* Custom Split Screen Preview (Top & Bottom Crop Boxes) */
+                /* Custom Split Screen Preview (Adjustable Top & Bottom Crop Boxes) */
                 <div className="w-full h-full flex flex-col relative select-none bg-black pointer-events-none">
                   <div className="absolute top-10 left-3 z-30 px-2 py-0.5 rounded-full bg-black/75 backdrop-blur-md border border-emerald-400/40 text-[9px] font-bold text-emerald-400 flex items-center gap-1 shadow-lg">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    Custom Split (9:16)
+                    Custom Split ({Math.round(splitRatio)}/{Math.round(100 - splitRatio)})
                   </div>
-                  <div className="w-full h-1/2 relative overflow-hidden border-b-2 border-emerald-400/50">
+                  <div
+                    className="w-full relative overflow-hidden"
+                    style={{ height: `${splitRatio}%` }}
+                  >
                     <CroppedVideo
                       videoRef={videoRef}
                       src={activeVideoUrl}
@@ -1360,7 +1367,39 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                       label="Top Crop (Amber)"
                     />
                   </div>
-                  <div className="w-full h-1/2 relative overflow-hidden">
+                  {/* Draggable Divider Line — drag up/down to give Top or Bottom more screen visibility */}
+                  <div
+                    onMouseDown={(e) => {
+                      if (!setSplitRatio) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const parent = e.currentTarget.parentElement;
+                      if (!parent) return;
+                      const rect = parent.getBoundingClientRect();
+                      const onMove = (ev: MouseEvent) => {
+                        const pct = ((ev.clientY - rect.top) / rect.height) * 100;
+                        setSplitRatio(Math.round(Math.max(25, Math.min(75, pct))));
+                      };
+                      const onUp = () => {
+                        window.removeEventListener("mousemove", onMove);
+                        window.removeEventListener("mouseup", onUp);
+                      };
+                      window.addEventListener("mousemove", onMove);
+                      window.addEventListener("mouseup", onUp);
+                    }}
+                    title="Drag up or down to adjust Top vs Bottom visibility"
+                    className="pointer-events-auto absolute inset-x-0 z-40 h-4 -translate-y-1/2 cursor-row-resize flex items-center justify-center group"
+                    style={{ top: `${splitRatio}%` }}
+                  >
+                    <div className="w-full h-[2px] bg-emerald-400/70 group-hover:bg-emerald-300 group-hover:h-[3px] transition-all shadow-[0_0_10px_rgba(52,211,153,0.6)]" />
+                    <div className="absolute px-2 py-0.5 rounded-full bg-black/90 border border-emerald-400/80 text-[9px] font-extrabold text-emerald-300 opacity-0 group-hover:opacity-100 transition-opacity shadow-lg">
+                      {Math.round(splitRatio)}% / {Math.round(100 - splitRatio)}%
+                    </div>
+                  </div>
+                  <div
+                    className="w-full relative overflow-hidden"
+                    style={{ height: `${100 - splitRatio}%` }}
+                  >
                     <CroppedVideo
                       src={activeVideoUrl}
                       youtubeId={youtubeId}

@@ -400,15 +400,27 @@ class LayoutCompositor:
                 box_top = custom_crop_boxes[0]
                 box_bot = custom_crop_boxes[1]
 
-                target_half_w = target_width
-                target_half_h = target_height // 2
-                target_ar = float(target_half_w) / float(target_half_h)
+                raw_split = box_top.get('split_ratio', 50)
+                try:
+                    split_pct = max(20.0, min(80.0, float(raw_split)))
+                except Exception:
+                    split_pct = 50.0
 
-                def crop_and_fit_half(box, fallback_y_pct=0.0):
+                top_h = int(round(target_height * (split_pct / 100.0)))
+                if top_h % 2 != 0:
+                    top_h -= 1
+                top_h = max(64, min(target_height - 64, top_h))
+                bot_h = target_height - top_h
+                if bot_h % 2 != 0:
+                    bot_h -= 1
+                    top_h = target_height - bot_h
+
+                def crop_and_fit_half(box, out_h: int, fallback_y_pct=0.0):
                     x_pct = float(box.get('x', 0))
                     y_pct = float(box.get('y', fallback_y_pct))
                     w_pct = float(box.get('width', 100))
                     h_pct = float(box.get('height', 50))
+                    target_ar = float(target_width) / float(max(1, out_h))
 
                     x1 = max(0, min(W - 4, int(round((x_pct / 100.0) * W))))
                     y1 = max(0, min(H - 4, int(round((y_pct / 100.0) * H))))
@@ -436,16 +448,16 @@ class LayoutCompositor:
                         sx1, sx2 = x1, x2
 
                     # Single-pass C-level crop and resize
-                    half_clip = clip.crop(x1=sx1, y1=sy1, x2=sx2, y2=sy2).resize((target_half_w, target_half_h))
+                    half_clip = clip.crop(x1=sx1, y1=sy1, x2=sx2, y2=sy2).resize((target_width, out_h))
                     clips_to_close.append(half_clip)
                     return half_clip
 
-                top_half = crop_and_fit_half(box_top, 0.0)
-                bot_half = crop_and_fit_half(box_bot, 50.0)
+                top_half = crop_and_fit_half(box_top, top_h, 0.0)
+                bot_half = crop_and_fit_half(box_bot, bot_h, 50.0)
 
                 composed = CompositeVideoClip([
                     top_half.set_position((0, 0)),
-                    bot_half.set_position((0, target_half_h))
+                    bot_half.set_position((0, top_h))
                 ], size=(target_width, target_height))
 
                 if clip.audio is not None:

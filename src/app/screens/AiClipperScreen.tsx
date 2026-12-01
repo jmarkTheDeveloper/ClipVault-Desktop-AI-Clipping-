@@ -600,6 +600,7 @@ export const AiClipperScreen: React.FC<Props> = ({
   const [cropModalOpen, setCropModalOpen] = useState<"none" | "top" | "bottom">("none");
   const [cropTop, setCropTop] = useState<CropBox>({ x: 20, y: 130, width: 140, height: 110 });
   const [cropBottom, setCropBottom] = useState<CropBox>({ x: 0, y: 0, width: 456, height: 256 });
+  const [splitRatio, setSplitRatio] = useState<number>(50);
 
   // Progress & Execution
   const [running, setRunning] = useState(false);
@@ -1267,7 +1268,7 @@ export const AiClipperScreen: React.FC<Props> = ({
             api_key: isCloudEngine ? (activeEngineKey || null) : null,
             ai_engine: selectedEngine,
             custom_crop_boxes: layout === "custom_split" ? [
-              { x: (cropTop.x / 456) * 100, y: (cropTop.y / 256) * 100, width: (cropTop.width / 456) * 100, height: (cropTop.height / 256) * 100 },
+              { x: (cropTop.x / 456) * 100, y: (cropTop.y / 256) * 100, width: (cropTop.width / 456) * 100, height: (cropTop.height / 256) * 100, split_ratio: splitRatio },
               { x: (cropBottom.x / 456) * 100, y: (cropBottom.y / 256) * 100, width: (cropBottom.width / 456) * 100, height: (cropBottom.height / 256) * 100 }
             ] : null,
           }),
@@ -2147,6 +2148,8 @@ export const AiClipperScreen: React.FC<Props> = ({
                   setCropTop={setCropTop}
                   cropBottom={cropBottom}
                   setCropBottom={setCropBottom}
+                  splitRatio={splitRatio}
+                  setSplitRatio={setSplitRatio}
                   mediaDuration={mediaDuration}
                   durationMode={durationMode}
                   setDurationMode={setDurationMode}
@@ -2287,6 +2290,8 @@ export const AiClipperScreen: React.FC<Props> = ({
               }
               cropTop={cropTop}
               cropBottom={cropBottom}
+              splitRatio={splitRatio}
+              setSplitRatio={setSplitRatio}
               mediaDuration={mediaDuration}
               durationMode={durationMode}
               setDurationMode={setDurationMode}
