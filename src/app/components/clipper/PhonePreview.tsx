@@ -131,9 +131,6 @@ const CroppedVideo: React.FC<{
           onCanPlay={(e) => {
             e.currentTarget.muted = isMuted;
             e.currentTarget.volume = 1.0;
-            if (typeof syncTime === "number" && syncTime > 0 && Math.abs(e.currentTarget.currentTime - syncTime) > 0.45 && !e.currentTarget.seeking) {
-              try { e.currentTarget.currentTime = syncTime; } catch {}
-            }
             if (isPlaying) {
               e.currentTarget.play().catch(() => {});
             } else {
@@ -945,13 +942,14 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
     }
   }, [isPlaying]);
 
-  // When Visual Crop Editor is open, it drives `currentTime` — keep BOTH Top & Bottom preview videos locked to it
+  // When Visual Crop Editor is open, only correct large (>1.5s) drift between CropEditor and PhonePreview
+  // without fighting active seeks or drags
   useEffect(() => {
-    if (!isCropEditorOpen) return;
+    if (!isCropEditorOpen || isSeekingRef.current || isDraggingRef.current) return;
     const vids = containerRef.current?.querySelectorAll("video") || [];
     vids.forEach((v) => {
       if (v.getAttribute("data-background") === "true") return;
-      if (v.readyState >= 1 && !v.seeking && Math.abs(v.currentTime - currentTime) > 0.45) {
+      if (v.readyState >= 1 && !v.seeking && Math.abs(v.currentTime - currentTime) > 1.5) {
         try { v.currentTime = currentTime; } catch {}
       }
     });
@@ -1014,8 +1012,11 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
     const maxDur = duration > 0 ? duration : (mediaDuration && mediaDuration > 0 ? mediaDuration : 3600);
     const target = Math.max(0, Math.min(timeInSeconds, maxDur));
 
-    const allVideos = containerRef.current?.querySelectorAll("video") || [];
+    // Seek ALL non-background video + audio elements on the page (including CropEditorModal when open)
+    // so CropEditor never overwrites a PhonePreview rewind/scrub back to the old timestamp!
+    const allVideos = document.querySelectorAll("video");
     allVideos.forEach((vid) => {
+      if (vid.getAttribute("data-background") === "true") return;
       try {
         vid.currentTime = target;
       } catch {}

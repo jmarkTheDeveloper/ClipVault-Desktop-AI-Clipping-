@@ -92,7 +92,8 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
     const v = videoRef.current;
     if (!v) return;
 
-    v.muted = isMuted;
+    // Keep CropEditor stage muted because PhonePreview plays the single master audio track side-by-side
+    v.muted = true;
 
     if (isPlaying) {
       if (v.paused) {
@@ -158,6 +159,7 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
 
     const allMedia = document.querySelectorAll("video, audio") as NodeListOf<HTMLMediaElement>;
     allMedia.forEach((m) => {
+      if (m.getAttribute("data-background") === "true") return;
       try {
         m.currentTime = target;
       } catch {}
@@ -342,9 +344,10 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
             <video
               ref={videoRef}
               src={activeVideoUrl}
-              autoPlay
+              autoPlay={false}
+              preload="auto"
               loop
-              muted={isMuted}
+              muted={true}
               playsInline
               onTimeUpdate={handleTimeUpdate}
               onSeeked={() => {
