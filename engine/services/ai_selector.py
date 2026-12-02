@@ -1770,7 +1770,12 @@ WHAT MAKES A CLIP ACTUALLY VIRAL (DO NOT PICK BORING CLIPS):
 2. FULL STANDALONE CONTEXT ("WHAT'S HAPPENING & WHY?"):
    - A stranger scrolling TikTok knows NOTHING about this video or stream. In the first 3–5 seconds, the viewer must immediately understand the stakes, the joke, the challenge, or the story.
 3. GENUINE EMOTIONAL, COMEDIC, OR HIGH-ENERGY VIRAL PAYOFF:
-   - **For Gaming & General Streams (IRL, Horror, FPS, RPGs, Variety):** Hunt for **laugh-out-loud moments, explosive rage/panic/jumpscare reactions, crazy bugs or physics fails, clutch plays, hilarious IRL/chat interactions, and iconic story twists**. ALWAYS include 4–6 seconds of buildup *before* the scream/laugh/chaos so the viewer sees what triggered it! Strictly skip loading screens, settings menus, quiet travel, or donation-reading housekeeping.
+   - **For Funny Videos, Comedy & Gaming Streams (IRL, Horror, Variety, Stand-Up, Podcasts):** Every funny clip MUST follow the **4-Beat Comedy Arc**:
+     1. **THE TRIGGER / SETUP (WHY IT'S FUNNY):** Always start at the exact moment that sets up the joke — the chat message read aloud, the weird customer/NPC line, spotting the absurd thing (*"Wait a minute, who is that?"*), or the relatable premise (*"Does this happen to anybody else when..."*). NEVER drop the trigger and start mid-joke!
+     2. **THE ESCALATION:** The roast, panic, argument, or absurd commitment building up tension.
+     3. **THE PUNCHLINE / TWIST:** The payoff, fail, roast, or comedic reversal.
+     4. **THE REACTION / BUTTON (STOP CLEANLY HERE):** Keep 2–6 seconds of the laugh, disbelief, or hilarious callback right after the punchline — then **HARD-CUT BEFORE THE NEXT UNRELATED TOPIC/EVENT STARTS**. Never let a brand-new jumpscare, new customer, or new topic bleed onto the end of the clip!
+   - Strictly skip loading screens, settings menus, quiet travel, or donation-reading housekeeping.
    - **For Podcasts / Interviews / Vlogs:** Prioritize raw emotion, unbelievable stories, bold truths, confessions, or hilarious misunderstandings with an unmistakable climax/punchline.
    - If YouTube 'Most Replayed' Retention Peaks are listed above, prioritize those exact windows—audience replay spikes pinpoint the funniest, most chaotic, or most shocking moments in the stream.
    - STRICTLY REJECT boring dead air, generic small talk, stream setup/mic checks, intros, and outros.
@@ -1948,15 +1953,16 @@ Return ONLY valid JSON:
             validated_clips = deduped_clips
 
             # ── PASS 2: YouTube Shorts Retention Critic & Surgical Boundary Refinement ──
-            # Inspects the exact raw cues (+/- 16s pre/post context) of every candidate clip so the AI
-            # trims dead filler/previous-topic tails, pulls in missing setup questions, and drops boring clips.
+            # Inspects the exact raw cues (-22s pre-context / +18s post-context) of every candidate clip so the AI
+            # pulls in missing comedy setups/triggers, keeps the full punchline + reaction, trims dead filler or
+            # next-event bleed, and drops boring/hanging clips.
             if validated_clips and segments:
                 try:
                     critic_pool = validated_clips[:min(len(validated_clips), max(n + 3, n))]
                     critic_blocks = []
                     for idx_c, c_item in enumerate(critic_pool):
-                        w_lo = max(0.0, float(c_item['start']) - 16.0)
-                        w_hi = min(float(video_duration), float(c_item['end']) + 12.0)
+                        w_lo = max(0.0, float(c_item['start']) - 22.0)
+                        w_hi = min(float(video_duration), float(c_item['end']) + 18.0)
                         cue_lines = []
                         for s in segments:
                             if isinstance(s, dict):
@@ -1966,21 +1972,32 @@ Return ONLY valid JSON:
                                     s_tx = re.sub(r'>>+\s*', '', str(s.get('text', ''))).strip()
                                     if s_tx:
                                         cue_lines.append(f"[{s_st:.2f}s-{s_et:.2f}s] {s_tx}")
+                        # NEVER truncate the ending of long clips! If >140 cues, keep full opening+pre-context AND full ending+post-context.
+                        if len(cue_lines) > 140:
+                            visible_cues = cue_lines[:60] + ["... [middle of story omitted for brevity] ..."] + cue_lines[-70:]
+                        else:
+                            visible_cues = cue_lines
                         critic_blocks.append(
                             f"CANDIDATE #{idx_c} (Draft: {c_item['start']:.2f}s - {c_item['end']:.2f}s | Title: {c_item['title']})\n"
-                            + "\n".join(cue_lines[:65])
+                            + "\n".join(visible_cues)
                         )
 
-                    critic_prompt = f"""You are a ruthless 10M-view YouTube Shorts / TikTok / Reels Retention Editor.
-Most clips get stuck at 1,000 views for 3 reasons:
-(A) DEAD OPENING: Starting on leftover tail from the previous topic ("You know what I mean?", "And that was it?", "[laughter]", "So, um yeah...") -> viewers swipe away in second 1!
-(B) HANGING CONTEXT: Starting mid-answer ("Super common.", "I'm not that guy.", "He's there...") without the host's setup question or story premise -> viewers feel confused and leave!
-(C) WEAK / CUT-OFF ENDING: Cutting off before the punchline/takeaway or ending on an unanswered question.
+                    critic_prompt = f"""You are a ruthless 10M-view YouTube Shorts / TikTok / Reels Retention & Comedy Editor.
+Most funny and viral clips fail for 4 reasons:
+(A) DEAD OPENING: Starting on leftover tail from the previous topic ("You know what I mean?", "Anyway, chat...", "[laughter]", "So, um yeah...") -> viewers swipe away in second 1!
+(B) MISSING COMEDY SETUP / HANGING CONTEXT: Starting mid-joke or mid-rant WITHOUT the trigger that makes it funny (e.g., the chat message he read aloud, the customer walking up, spotting the monster "Wait a minute, who is that?", or the setup question) -> cold viewers don't get why it's funny and leave!
+(C) CUT-OFF PUNCHLINE OR MISSING REACTION: Cutting 2–8 seconds too early before the hilarious callback, realization, or disbelief reaction lands ("I'mma start calling them CGC's", "Are you actually serious, bro?"), OR cutting off mid-sentence ("I thought something...").
+(D) NEXT-EVENT BLEED: Letting a brand-new unrelated event/jumpscare/customer after a silence gap bleed onto the end of a finished joke and get chopped mid-sentence!
 
-Inspect EVERY single candidate below (return an entry for ALL {len(critic_pool)} candidates) with its exact raw caption cues (including 16s BEFORE and 12s AFTER the draft cut):
-1. Pick `refined_start`: the EXACT `[start]` cue timestamp where the hook, question, or story premise genuinely begins (TRIM dead filler/previous-topic tails like "You know what I mean?" or "[laughter]", OR EXPAND BACKWARD into the 16s pre-context to capture the setup question or who/what the story is about! NEVER start on "and...", "so...", "but...", "he's...", or "the guy..." without the setup sentence!).
-2. Pick `refined_end`: the EXACT `[end]` cue timestamp where the punchline, emotional resolution, or answer lands cleanly (NEVER end on an unanswered question!). Keep each clip complete (at least 30s unless the complete joke/moment is naturally shorter).
-3. Assign `retention_score` (0-99): Score brutally on Cold-Viewer Hook (first 2 seconds) + Complete Context + Emotional/Funny Payoff so ONLY the top {n} clips win!
+Inspect EVERY single candidate below (return an entry for ALL {len(critic_pool)} candidates) with its exact raw caption cues (including 22s BEFORE and 18s AFTER the draft cut):
+1. Pick `refined_start`: the EXACT `[start]` cue timestamp where the comedy trigger, setup question, or story premise genuinely begins.
+   - EXPAND BACKWARD into the 22s pre-context whenever the trigger/setup that explains WHY it's funny sits just before the draft start!
+   - TRIM dead filler or previous-topic tails ("Anyway, chat...", "You know what I mean?", "[laughter]"). NEVER start mid-sentence or on "and...", "so...", "but...", "he's...", or "the guy..." without the setup!
+2. Pick `refined_end`: the EXACT `[end]` cue timestamp where the punchline + comedic reaction/button lands on a COMPLETE spoken sentence.
+   - EXPAND FORWARD into the 18s post-context if the real punchline, callback, or hilarious reaction happens right after the draft end!
+   - TRIM BACKWARD if a new unrelated event/jumpscare/topic starts after the joke already resolved! NEVER cut mid-sentence and NEVER end on an unanswered setup question!
+   - Keep each clip complete (at least 30s unless the complete joke/moment is naturally shorter).
+3. Assign `retention_score` (0-99): Score brutally on Cold-Viewer Comedy/Story Context (does a stranger immediately get WHY it's funny from second 1 to the final punchline?) so ONLY the top {n} clips win!
 4. Polish `title` (4-8 punchy curiosity words) and `hook_title` (3-5 on-screen words).
 
 CANDIDATES WITH EXACT RAW CUES:
@@ -1998,7 +2015,7 @@ Return ONLY valid JSON:
       "retention_score": 96,
       "title": "Punchy Viral Title",
       "hook_title": "3-5 Word Hook",
-      "reason": "1-sentence explanation of the exact opening hook and complete payoff"
+      "reason": "1-sentence explanation of the exact setup trigger, hook, and complete punchline/reaction"
     }}
   ]
 }}"""
@@ -2015,11 +2032,22 @@ Return ONLY valid JSON:
                     c_json = json.loads(c_raw)
                     ref_list = c_json if isinstance(c_json, list) else (c_json.get("refined") or c_json.get("clips") or [])
 
-                    # Snap refined_start / refined_end strictly to the nearest exact raw cue boundary (no blind regex jump!)
+                    # Snap refined_start / refined_end to exact raw cue boundaries AND guard against mid-sentence cutoffs!
                     raw_cues = [
-                        (float(s.get('start', 0.0)), float(s.get('end', float(s.get('start', 0.0)) + float(s.get('duration', 2.0)))))
+                        (
+                            float(s.get('start', 0.0)),
+                            float(s.get('end', float(s.get('start', 0.0)) + float(s.get('duration', 2.0)))),
+                            re.sub(r'>>+\s*', '', str(s.get('text', ''))).strip()
+                        )
                         for s in segments if isinstance(s, dict) and str(s.get('text', '')).strip()
                     ]
+                    DANGLING_END_WORDS = {
+                        'and', 'or', 'but', 'so', 'to', 'of', 'the', 'a', 'an', 'in', 'on', 'at',
+                        'for', 'with', 'is', 'are', 'was', 'were', 'that', 'which', 'because',
+                        'something', 'someone', 'somebody', 'my', 'your', 'his', 'her', 'their',
+                        'this', 'these', 'those', 'about', 'like', 'just', 'if', 'when', 'while',
+                        'i', 'he', 'she', 'they', 'we', 'you', 'it'
+                    }
                     if ref_list and raw_cues:
                         refined_clips = []
                         seen_cids = set()
@@ -2039,12 +2067,41 @@ Return ONLY valid JSON:
                             if r_st is not None and r_et is not None:
                                 r_st_f, r_et_f = float(r_st), float(r_et)
                                 if r_et_f > r_st_f + 14.0 and r_et_f <= float(video_duration) + 1.0:
-                                    # Lock to exact nearest raw cue start and end
-                                    best_s = min(raw_cues, key=lambda rc: abs(rc[0] - r_st_f))[0]
-                                    best_e = min(raw_cues, key=lambda rc: abs(rc[1] - r_et_f))[1]
+                                    # Lock to exact nearest raw cue indices
+                                    best_s_idx = min(range(len(raw_cues)), key=lambda i: abs(raw_cues[i][0] - r_st_f))
+                                    best_e_idx = min(range(len(raw_cues)), key=lambda i: abs(raw_cues[i][1] - r_et_f))
+
+                                    # Guard 1: Never start mid-sentence (lowercase continuation with no pause before it)
+                                    for _ in range(2):
+                                        if best_s_idx > 0:
+                                            cur_tx = raw_cues[best_s_idx][2]
+                                            prev_tx = raw_cues[best_s_idx - 1][2]
+                                            gap_prev = raw_cues[best_s_idx][0] - raw_cues[best_s_idx - 1][1]
+                                            if cur_tx and cur_tx[0].islower() and not prev_tx.rstrip('"\' )]}').endswith(('.', '!', '?')) and gap_prev < 0.8:
+                                                best_s_idx -= 1
+                                            else:
+                                                break
+
+                                    # Guard 2: Never chop off mid-sentence at the end (e.g., "I thought something [grabbed me.]")
+                                    for _ in range(3):
+                                        if best_e_idx < len(raw_cues) - 1:
+                                            end_tx = raw_cues[best_e_idx][2].rstrip('"\' )]}')
+                                            gap_next = raw_cues[best_e_idx + 1][0] - raw_cues[best_e_idx][1]
+                                            end_words = [re.sub(r"[^a-z']", "", w.lower()) for w in end_tx.split() if re.sub(r"[^a-z']", "", w.lower())]
+                                            last_w = end_words[-1] if end_words else ""
+                                            ends_punct = end_tx.endswith(('.', '!', '?'))
+                                            # If no terminal punctuation AND speaker keeps talking immediately (or ends on a dangling word)
+                                            if not ends_punct and (gap_next < 1.0 or last_w in DANGLING_END_WORDS):
+                                                if (raw_cues[best_e_idx + 1][1] - raw_cues[best_e_idx][1]) <= 4.5:
+                                                    best_e_idx += 1
+                                                    continue
+                                            break
+
+                                    best_s = raw_cues[best_s_idx][0]
+                                    best_e = raw_cues[best_e_idx][1]
                                     if best_e > best_s + 14.0:
                                         base['start'] = round(max(0.0, best_s - 0.06), 2)
-                                        base['end'] = round(min(float(video_duration), best_e + 0.10), 2)
+                                        base['end'] = round(min(float(video_duration), best_e + 0.12), 2)
                                         base['duration'] = round(base['end'] - base['start'], 2)
                             if r_item.get("retention_score") is not None:
                                 hm_pk, _ = self._compute_heatmap_score(base['start'], base['end'], heatmap)
