@@ -508,12 +508,12 @@ class AISelector:
 
         new_end = min(video_duration, clean_segs[end_idx]['end'] + 0.25)
 
-        # 4. Natural Story Completion Ceiling (never chop mid-word or mid-sentence!)
+        # 4. Natural Story Completion Ceiling (strictly respects user's target_duration without chopping mid-sentence!)
         if target_duration and target_duration > 0:
             target_dur_float = float(target_duration)
-            max_dur = min(92.0, max(70.0, target_dur_float * 1.60))
+            max_dur = target_dur_float + min(15.0, max(8.0, target_dur_float * 0.34))
             if (new_end - new_start) > max_dur:
-                cutoff_target = new_start + max(target_dur_float, 55.0)
+                cutoff_target = new_start + max(target_dur_float, max_dur - 4.0)
                 best_end_idx = None
                 min_diff = float('inf')
                 for idx in range(start_idx, end_idx + 1):
@@ -688,7 +688,11 @@ class AISelector:
             if best_close_idx is not None:
                 end_idx = best_close_idx
 
-        max_story_ceil = min(118.0, max(92.0, float(target_duration or 50.0) * 2.10))
+        if target_duration and target_duration > 0:
+            td_f = float(target_duration)
+            max_story_ceil = td_f + min(15.0, max(8.0, td_f * 0.34)) + 2.0
+        else:
+            max_story_ceil = 88.0
         if is_unpunctuated:
             # Walk forward up to 6 cues (max +9s) to land on a natural pause gap (>= 0.40s) that does not end mid-clause on a conjunction/article
             DANGLING_TAIL = {'and', 'or', 'but', 'so', 'to', 'of', 'the', 'a', 'an', 'in', 'on', 'at', 'for', 'with', 'is', 'are', 'was', 'were', 'that', 'which', 'because'}
@@ -717,6 +721,21 @@ class AISelector:
                     if clean_segs[b_idx]['text'].rstrip('"\' )]}').endswith(('.', '!')):
                         end_idx = b_idx
                         break
+
+        # Guard: If LLM draft itself exceeded max_story_ceil, tighten end_idx backward to nearest complete sentence inside ceiling
+        if (clean_segs[end_idx]['end'] - clean_segs[start_idx]['start']) > max_story_ceil:
+            trimmed_idx = None
+            for b_idx in range(end_idx, start_idx, -1):
+                seg_dur = clean_segs[b_idx]['end'] - clean_segs[start_idx]['start']
+                if seg_dur <= max_story_ceil:
+                    txt_b = clean_segs[b_idx]['text'].rstrip('"\' )]}')
+                    if txt_b.endswith(('.', '!')) or is_unpunctuated:
+                        trimmed_idx = b_idx
+                        break
+                    if trimmed_idx is None:
+                        trimmed_idx = b_idx
+            if trimmed_idx is not None and trimmed_idx > start_idx:
+                end_idx = trimmed_idx
 
         new_start = max(0.0, clean_segs[start_idx]['start'] - 0.08)
         new_end = min(float(video_duration), clean_segs[end_idx]['end'] + 0.12)
@@ -1255,11 +1274,11 @@ class AISelector:
         # 4. Form Complete Story Candidates
         if target_duration and target_duration > 0:
             td = float(target_duration)
-            min_story_dur = max(24.0, td - 5.0)
-            max_story_dur = min(float(video_duration), max(54.0, td + 15.0))
+            min_story_dur = max(14.0, round(td * 0.72))
+            max_story_dur = min(float(video_duration), round(td + min(15.0, max(8.0, td * 0.34))))
         else:
-            min_story_dur = 34.0
-            max_story_dur = 75.0
+            min_story_dur = 28.0
+            max_story_dur = 85.0
 
         def _build_candidates(strict_exclusions: bool = True, require_cue_edges: bool = True):
             cand_list = []
@@ -1742,9 +1761,16 @@ class AISelector:
         if getattr(self, "_api_key_invalid", False) or not has_api_key:
             return self._heuristic_viral_selector(segments, video_duration, n, target_duration, topic=clean_topic, heatmap=heatmap, chapters=chapters, video_title=video_title, excluded_ranges=excluded_ranges)
 
-        t_dur = int(target_duration) if target_duration and target_duration > 0 else 50
-        min_dur_guide = max(35, int(round(t_dur * 0.80)))
-        max_dur_guide = min(115, max(88, int(round(t_dur * 2.0))))
+        if target_duration and target_duration > 0:
+            t_dur = int(round(float(target_duration)))
+            min_dur_guide = max(14, int(round(t_dur * 0.72)))
+            max_dur_guide = int(round(t_dur + min(15.0, max(8.0, t_dur * 0.34))))
+            strict_dur_active = True
+        else:
+            t_dur = 50
+            min_dur_guide = 28
+            max_dur_guide = 85
+            strict_dur_active = False
 
         excl_clause = ""
         if excluded_ranges:
@@ -1779,9 +1805,9 @@ WHAT MAKES A CLIP ACTUALLY VIRAL (DO NOT PICK BORING CLIPS):
    - **For Podcasts / Interviews / Vlogs:** Prioritize raw emotion, unbelievable stories, bold truths, confessions, or hilarious misunderstandings with an unmistakable climax/punchline.
    - If YouTube 'Most Replayed' Retention Peaks are listed above, prioritize those exact windows—audience replay spikes pinpoint the funniest, most chaotic, or most shocking moments in the stream.
    - STRICTLY REJECT boring dead air, generic small talk, stream setup/mic checks, intros, and outros.
-4. NATURAL STORY ARC (NEVER CHOP THE PAYOFF):
+4. NATURAL STORY ARC + STRICT DURATION CAP (NEVER EXCEED {max_dur_guide}s):
    - Every clip needs: **Hook/Inciting Setup -> Escalation/Story -> Climax/Punchline/Reaction**.
-   - Target around {t_dur}s, but allow **{min_dur_guide}s to {max_dur_guide}s** so the buildup AND the climax/punchline are 100% intact.
+   - Target around **{t_dur}s**, strictly between **{min_dur_guide}s and {max_dur_guide}s** (HARD CAP: **{max_dur_guide}s**). Pick tight, self-contained funny/viral beats that fit naturally inside {min_dur_guide}s–{max_dur_guide}s — NEVER output a 60s–120s clip when the cap is {max_dur_guide}s!
 5. EXACT TIMESTAMPS + OPENING/CLOSING QUOTES:
    - Copy `start` from the exact opening `[QUESTION ...]` / `[DIALOGUE ...]` timestamp and `end` from the exact closing `[DIALOGUE ...]` timestamp.
    - Include `opening_line` (exact first 6-10 words spoken at `start`) and `closing_line` (exact last 6-10 words spoken at `end`).
@@ -1996,7 +2022,7 @@ Inspect EVERY single candidate below (return an entry for ALL {len(critic_pool)}
 2. Pick `refined_end`: the EXACT `[end]` cue timestamp where the punchline + comedic reaction/button lands on a COMPLETE spoken sentence.
    - EXPAND FORWARD into the 18s post-context if the real punchline, callback, or hilarious reaction happens right after the draft end!
    - TRIM BACKWARD if a new unrelated event/jumpscare/topic starts after the joke already resolved! NEVER cut mid-sentence and NEVER end on an unanswered setup question!
-   - Keep each clip complete (at least 30s unless the complete joke/moment is naturally shorter).
+   - **STRICT DURATION CAP**: Target **{t_dur}s**, strictly between **{min_dur_guide}s and {max_dur_guide}s** (HARD CAP: **{max_dur_guide}s** — NEVER exceed {max_dur_guide}s!). If a candidate is longer than {max_dur_guide}s, tighten `refined_start` and `refined_end` to the tightest complete setup -> punchline -> reaction arc that fits inside {max_dur_guide}s.
 3. Assign `retention_score` (0-99): Score brutally on Cold-Viewer Comedy/Story Context (does a stranger immediately get WHY it's funny from second 1 to the final punchline?) so ONLY the top {n} clips win!
 4. Polish `title` (4-8 punchy curiosity words) and `hook_title` (3-5 on-screen words).
 
@@ -2096,6 +2122,28 @@ Return ONLY valid JSON:
                                                     best_e_idx += 1
                                                     continue
                                             break
+
+                                    # Guard 3: Strictly enforce user's target_duration hard cap (cleanly at nearest complete sentence)
+                                    hard_cap_sec = float(max_dur_guide) + 2.0
+                                    if strict_dur_active and (raw_cues[best_e_idx][1] - raw_cues[best_s_idx][0]) > hard_cap_sec:
+                                        capped_idx = None
+                                        fallback_cap_idx = None
+                                        for b_i in range(best_e_idx, best_s_idx, -1):
+                                            cand_dur = raw_cues[b_i][1] - raw_cues[best_s_idx][0]
+                                            if cand_dur <= hard_cap_sec:
+                                                if fallback_cap_idx is None:
+                                                    fallback_cap_idx = b_i
+                                                b_tx = raw_cues[b_i][2].rstrip('"\' )]}')
+                                                b_words = [re.sub(r"[^a-z']", "", w.lower()) for w in b_tx.split() if re.sub(r"[^a-z']", "", w.lower())]
+                                                b_last = b_words[-1] if b_words else ""
+                                                gap_after_b = (raw_cues[b_i + 1][0] - raw_cues[b_i][1]) if b_i < len(raw_cues) - 1 else 1.0
+                                                if b_tx.endswith(('.', '!')) or (gap_after_b >= 0.35 and b_last not in DANGLING_END_WORDS):
+                                                    capped_idx = b_i
+                                                    break
+                                        if capped_idx is not None and (raw_cues[capped_idx][1] - raw_cues[best_s_idx][0]) >= max(12.0, float(min_dur_guide) * 0.7):
+                                            best_e_idx = capped_idx
+                                        elif fallback_cap_idx is not None and (raw_cues[fallback_cap_idx][1] - raw_cues[best_s_idx][0]) >= 12.0:
+                                            best_e_idx = fallback_cap_idx
 
                                     best_s = raw_cues[best_s_idx][0]
                                     best_e = raw_cues[best_e_idx][1]
