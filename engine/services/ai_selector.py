@@ -243,6 +243,97 @@ class AISelector:
                     break
         raise RuntimeError(last_err or "Groq LPU call failed across all models.")
 
+    # ── Live Google Cloud Model Health Sensor & Circuit Breaker (shared across requests) ──
+    _gemini_discovered_cache: Dict[str, Any] = {}   # key_sig -> (timestamp, [model_names])
+    _gemini_cooldowns: Dict[str, float] = {}        # model_name -> unix_ts until healthy again
+    _gemini_dead_models: set = set()                # permanently 404 / retired models this session
+    _gemini_last_healthy: Optional[str] = None      # auto-pinned #1 route once verified HTTP 200
+
+    @classmethod
+    def _discover_live_gemini_models(cls, api_key: str) -> List[str]:
+        """
+        Live Google Cloud Model Sensor:
+        Queries /v1beta/models for the active API key (cached 30m), filters to text-capable
+        generateContent Gemini models, excludes dead/404 models, ranks healthy models first,
+        and pins the last known working model to #1.
+        """
+        import time as _t
+        now = _t.time()
+        key_sig = api_key[-8:] if len(api_key) >= 8 else api_key
+        preferred_order = [
+            "gemini-2.5-flash",
+            "gemini-3-flash-preview",
+            "gemini-2.5-pro",
+            "gemini-flash-latest",
+            "gemini-3.1-flash-lite-preview",
+            "gemini-3.1-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash",
+            "gemini-3.6-flash",
+            "gemini-3.7-flash",
+            "gemini-3.8-flash",
+        ]
+        excluded_tokens = (
+            "tts", "image", "embedding", "aqa", "audio", "robotics",
+            "computer-use", "deep-research", "veo", "imagen", "gemma", "learnlm", "exp-image"
+        )
+
+        cached = cls._gemini_discovered_cache.get(key_sig)
+        discovered: List[str] = []
+        if cached and (now - cached[0]) < 1800.0 and cached[1]:
+            discovered = list(cached[1])
+        else:
+            try:
+                r = requests.get(
+                    f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}",
+                    timeout=8.0
+                )
+                if r.status_code == 200:
+                    raw_models = r.json().get("models", [])
+                    for m in raw_models:
+                        methods = m.get("supportedGenerationMethods") or []
+                        if "generateContent" not in methods:
+                            continue
+                        name = str(m.get("name", "")).replace("models/", "").strip()
+                        nl = name.lower()
+                        if not nl.startswith("gemini-"):
+                            continue
+                        if any(tok in nl for tok in excluded_tokens):
+                            continue
+                        discovered.append(name)
+                    if discovered:
+                        cls._gemini_discovered_cache[key_sig] = (now, list(discovered))
+                        print(f"[AISelector Sensor] Discovered {len(discovered)} live Google Cloud Gemini models.")
+            except Exception as disc_err:
+                print(f"[AISelector Sensor] Live discovery notice: {disc_err}. Using built-in route list.")
+
+        # Build prioritized candidate list: last healthy -> preferred -> remaining live flash -> remaining live pro
+        pool = discovered if discovered else list(preferred_order)
+        ranked: List[str] = []
+
+        def _add(m_name: str):
+            if m_name and m_name in pool and m_name not in ranked and m_name not in cls._gemini_dead_models:
+                ranked.append(m_name)
+
+        if cls._gemini_last_healthy:
+            _add(cls._gemini_last_healthy)
+        for pm in preferred_order:
+            _add(pm)
+        # Include any newly released live Flash models first, then other Gemini models
+        for dm in pool:
+            if "flash" in dm.lower():
+                _add(dm)
+        for dm in pool:
+            _add(dm)
+
+        # Partition into immediately healthy vs currently cooling-down (503/429) models
+        healthy = [m for m in ranked if cls._gemini_cooldowns.get(m, 0.0) <= now]
+        cooling = sorted(
+            [m for m in ranked if cls._gemini_cooldowns.get(m, 0.0) > now],
+            key=lambda m: cls._gemini_cooldowns.get(m, 0.0)
+        )
+        return healthy + cooling
+
     def _generate_with_fallback(self, prompt, generation_config=None, image_frames: list = None):
         """Tries selected AI provider, then cascades to any active vault key before local analysis."""
         class MockRes:
@@ -291,13 +382,7 @@ class AISelector:
                 else:
                     if getattr(self, "_api_key_invalid", False) and key == self.api_key:
                         continue
-                    gemini_models = [
-                        "gemini-2.5-flash",
-                        "gemini-3.1-flash-lite-preview",
-                        "gemini-3-flash-preview",
-                        "gemini-flash-latest",
-                        "gemini-flash-lite-latest",
-                    ]
+                    gemini_models = self._discover_live_gemini_models(key)
                     parts = []
                     if image_frames:
                         for frame_bytes in image_frames:
@@ -310,53 +395,99 @@ class AISelector:
                     parts.append({"text": prompt})
 
                     import time as _time
-                    for model_name in gemini_models:
-                        for attempt_idx in range(3):
-                            try:
-                                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
-                                headers = {"Content-Type": "application/json"}
-                                payload = {
-                                    "contents": [{"parts": parts}],
-                                    "generationConfig": {
-                                        "temperature": 0.35,
-                                        "responseMimeType": "application/json"
+                    key_rejected = False
+                    # Round 1: Try live healthy models with fast failover; Round 2: brief recovery retry on top 3 if Google had a global spike
+                    for round_idx in range(2):
+                        if round_idx == 1:
+                            if key_rejected:
+                                break
+                            _time.sleep(3.0)
+                            round_candidates = [m for m in gemini_models if m not in self._gemini_dead_models][:3]
+                            if not round_candidates:
+                                break
+                            print(f"[AISelector Sensor] All routes briefly busy; running recovery pass on {round_candidates}...")
+                        else:
+                            round_candidates = list(gemini_models)
+
+                        for model_name in round_candidates:
+                            # Only spend a quick 1.2s retry on a previously verified healthy route; fail over immediately on untested/overloaded models
+                            max_attempts = 2 if (round_idx == 0 and model_name == type(self)._gemini_last_healthy) else 1
+                            for attempt_idx in range(max_attempts):
+                                try:
+                                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
+                                    headers = {"Content-Type": "application/json"}
+                                    payload = {
+                                        "contents": [{"parts": parts}],
+                                        "generationConfig": {
+                                            "temperature": 0.35,
+                                            "responseMimeType": "application/json"
+                                        }
                                     }
-                                }
-                                r = requests.post(url, headers=headers, json=payload, timeout=120.0)
-                                if r.status_code == 200:
-                                    res_json = r.json()
-                                    candidates_list = res_json.get("candidates", [])
-                                    if not candidates_list:
+                                    r = requests.post(url, headers=headers, json=payload, timeout=90.0)
+                                    if r.status_code == 200:
+                                        res_json = r.json()
+                                        candidates_list = res_json.get("candidates", [])
+                                        if not candidates_list:
+                                            break
+                                        parts_list = candidates_list[0].get("content", {}).get("parts", [])
+                                        if not parts_list:
+                                            break
+                                        text = parts_list[0].get("text", "")
+                                        if text:
+                                            # Lock sensor onto this verified healthy Google Cloud model!
+                                            self._gemini_cooldowns.pop(model_name, None)
+                                            if type(self)._gemini_last_healthy != model_name:
+                                                type(self)._gemini_last_healthy = model_name
+                                                print(f"[AISelector Sensor] Route locked onto healthy Google Cloud model: {model_name}")
+                                            return _wrap(text)
                                         break
-                                    parts_list = candidates_list[0].get("content", {}).get("parts", [])
-                                    if not parts_list:
-                                        break
-                                    text = parts_list[0].get("text", "")
-                                    if text:
-                                        return _wrap(text)
-                                    break
-                                elif r.status_code in (400, 401, 403):
-                                    err_body = r.text.lower()
-                                    if "api key" in err_body or "leaked" in err_body or "permission_denied" in err_body or r.status_code in (401, 403):
+                                    elif r.status_code in (401, 403):
                                         if key == self.api_key:
                                             self._api_key_invalid = True
-                                        print(f"[AISelector] Gemini API key rejected (HTTP {r.status_code}). Cascading to next available cloud provider...")
-                                        model_name = None
+                                        print(f"[AISelector Sensor] Gemini API key rejected (HTTP {r.status_code}). Cascading to next cloud provider...")
+                                        key_rejected = True
                                         break
+                                    elif r.status_code == 400:
+                                        err_body = r.text.lower()
+                                        if "api key" in err_body or "leaked" in err_body or "permission_denied" in err_body:
+                                            if key == self.api_key:
+                                                self._api_key_invalid = True
+                                            print(f"[AISelector Sensor] Gemini API key rejected (HTTP 400). Cascading to next cloud provider...")
+                                            key_rejected = True
+                                            break
+                                        # Model-specific 400 (e.g. unsupported feature/modality): mark cooldown and reroute instantly
+                                        self._gemini_cooldowns[model_name] = _time.time() + 180.0
+                                        print(f"[AISelector Sensor] {model_name} HTTP 400. Rerouting to next live model...")
+                                        break
+                                    elif r.status_code == 404:
+                                        # Retired / unavailable model: permanently remove for this session and reroute with 0s delay
+                                        self._gemini_dead_models.add(model_name)
+                                        if type(self)._gemini_last_healthy == model_name:
+                                            type(self)._gemini_last_healthy = None
+                                        print(f"[AISelector Sensor] {model_name} unavailable (HTTP 404). Marked dead and rerouting...")
+                                        break
+                                    elif r.status_code in (429, 500, 502, 503, 504):
+                                        if attempt_idx + 1 < max_attempts:
+                                            print(f"[AISelector Sensor] {model_name} busy (HTTP {r.status_code}). Quick retry in 1.2s...")
+                                            _time.sleep(1.2)
+                                            continue
+                                        self._gemini_cooldowns[model_name] = _time.time() + 180.0
+                                        if type(self)._gemini_last_healthy == model_name:
+                                            type(self)._gemini_last_healthy = None
+                                        print(f"[AISelector Sensor] {model_name} overloaded (HTTP {r.status_code}, cooldown 180s). Rerouting to next healthy Google Cloud model...")
+                                        break
+                                    else:
+                                        print(f"[AISelector Sensor] {model_name} HTTP {r.status_code}: {r.text[:140]}. Rerouting...")
+                                        self._gemini_cooldowns[model_name] = _time.time() + 120.0
+                                        break
+                                except Exception as ge:
+                                    last_error = ge
+                                    self._gemini_cooldowns[model_name] = _time.time() + 120.0
+                                    print(f"[AISelector Sensor] {model_name} transport error ({ge}). Rerouting to next live model...")
                                     break
-                                elif r.status_code in (429, 500, 502, 503, 504):
-                                    print(f"[AISelector] Gemini model {model_name} HTTP {r.status_code} (attempt {attempt_idx+1}/3): {r.text[:120]}")
-                                    if attempt_idx < 2:
-                                        _time.sleep(2.0 * (attempt_idx + 1))
-                                        continue
-                                    break
-                                else:
-                                    print(f"[AISelector] Gemini model {model_name} HTTP {r.status_code}: {r.text[:140]}")
-                                    break
-                            except Exception as ge:
-                                last_error = ge
+                            if key_rejected:
                                 break
-                        if model_name is None:
+                        if key_rejected:
                             break
             except Exception as prov_err:
                 last_error = prov_err
