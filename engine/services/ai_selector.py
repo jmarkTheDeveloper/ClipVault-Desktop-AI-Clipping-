@@ -292,11 +292,11 @@ class AISelector:
                     if getattr(self, "_api_key_invalid", False) and key == self.api_key:
                         continue
                     gemini_models = [
-                        "gemini-3-flash-preview",
                         "gemini-2.5-flash",
-                        "gemini-3.8-flash",
-                        "gemini-4-hydrogen",
+                        "gemini-3.1-flash-lite-preview",
+                        "gemini-3-flash-preview",
                         "gemini-flash-latest",
+                        "gemini-flash-lite-latest",
                     ]
                     parts = []
                     if image_frames:
@@ -311,7 +311,7 @@ class AISelector:
 
                     import time as _time
                     for model_name in gemini_models:
-                        for attempt_idx in range(2):
+                        for attempt_idx in range(3):
                             try:
                                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
                                 headers = {"Content-Type": "application/json"}
@@ -345,9 +345,9 @@ class AISelector:
                                         break
                                     break
                                 elif r.status_code in (429, 500, 502, 503, 504):
-                                    print(f"[AISelector] Gemini model {model_name} HTTP {r.status_code} (attempt {attempt_idx+1}/2): {r.text[:120]}")
-                                    if attempt_idx == 0:
-                                        _time.sleep(2.0)
+                                    print(f"[AISelector] Gemini model {model_name} HTTP {r.status_code} (attempt {attempt_idx+1}/3): {r.text[:120]}")
+                                    if attempt_idx < 2:
+                                        _time.sleep(2.0 * (attempt_idx + 1))
                                         continue
                                     break
                                 else:
