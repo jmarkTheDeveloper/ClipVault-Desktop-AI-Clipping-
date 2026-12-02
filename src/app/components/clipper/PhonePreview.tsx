@@ -93,11 +93,13 @@ const CroppedVideo: React.FC<{
   youtubeId: string | null;
   crop: CropBox;
   isMuted: boolean;
+  isPlaying?: boolean;
+  syncTime?: number;
   videoRef?: React.RefObject<HTMLVideoElement | null>;
   onTimeUpdate?: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
   onLoadedMetadata?: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
   label?: string;
-}> = ({ src, youtubeId, crop, isMuted, videoRef, onTimeUpdate, onLoadedMetadata, label }) => {
+}> = ({ src, youtubeId, crop, isMuted, isPlaying = false, syncTime, videoRef, onTimeUpdate, onLoadedMetadata, label }) => {
   const cropW = Math.max(20, crop.width || 140);
   const cropH = Math.max(20, crop.height || 110);
   const cropX = Math.max(0, crop.x || 0);
@@ -114,16 +116,29 @@ const CroppedVideo: React.FC<{
         <video
           ref={videoRef}
           src={src}
-          autoPlay
+          autoPlay={false}
+          preload="auto"
           loop
           muted={isMuted}
           playsInline
           onTimeUpdate={onTimeUpdate}
-          onLoadedMetadata={onLoadedMetadata}
+          onLoadedMetadata={(e) => {
+            if (typeof syncTime === "number" && syncTime > 0 && Math.abs(e.currentTarget.currentTime - syncTime) > 0.35) {
+              try { e.currentTarget.currentTime = syncTime; } catch {}
+            }
+            if (onLoadedMetadata) onLoadedMetadata(e);
+          }}
           onCanPlay={(e) => {
             e.currentTarget.muted = isMuted;
             e.currentTarget.volume = 1.0;
-            e.currentTarget.play().catch(() => {});
+            if (typeof syncTime === "number" && syncTime > 0 && Math.abs(e.currentTarget.currentTime - syncTime) > 0.45 && !e.currentTarget.seeking) {
+              try { e.currentTarget.currentTime = syncTime; } catch {}
+            }
+            if (isPlaying) {
+              e.currentTarget.play().catch(() => {});
+            } else {
+              e.currentTarget.pause();
+            }
           }}
           onError={(e) => {
             const target = e.currentTarget;
@@ -131,7 +146,7 @@ const CroppedVideo: React.FC<{
               if (target && target.src) {
                 try {
                   target.load();
-                  target.play().catch(() => {});
+                  if (isPlaying) target.play().catch(() => {});
                 } catch {}
               }
             }, 700);
@@ -900,10 +915,18 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isPlaying, hasMedia]);
 
-  // Synchronize play/pause state across all video + companion audio elements in the preview
+  // Synchronize play/pause state + exact timestamp across all video + companion audio elements in the preview
   useEffect(() => {
     const vids = containerRef.current?.querySelectorAll("video") || [];
+    const masterTime = (videoRef?.current && !isNaN(videoRef.current.currentTime) && videoRef.current.readyState >= 1)
+      ? videoRef.current.currentTime
+      : currentTime;
     vids.forEach((v) => {
+      if (v.getAttribute("data-background") !== "true" && v.readyState >= 1 && !v.seeking) {
+        if (Math.abs(v.currentTime - masterTime) > 0.25) {
+          try { v.currentTime = masterTime; } catch {}
+        }
+      }
       if (isPlaying) {
         v.play().catch(() => {});
       } else {
@@ -911,6 +934,9 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
       }
     });
     if (audioRef.current) {
+      if (audioRef.current.readyState >= 1 && !audioRef.current.seeking && Math.abs(audioRef.current.currentTime - masterTime) > 0.25) {
+        try { audioRef.current.currentTime = masterTime; } catch {}
+      }
       if (isPlaying) {
         audioRef.current.play().catch(() => {});
       } else {
@@ -918,6 +944,18 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
       }
     }
   }, [isPlaying]);
+
+  // When Visual Crop Editor is open, it drives `currentTime` — keep BOTH Top & Bottom preview videos locked to it
+  useEffect(() => {
+    if (!isCropEditorOpen) return;
+    const vids = containerRef.current?.querySelectorAll("video") || [];
+    vids.forEach((v) => {
+      if (v.getAttribute("data-background") === "true") return;
+      if (v.readyState >= 1 && !v.seeking && Math.abs(v.currentTime - currentTime) > 0.45) {
+        try { v.currentTime = currentTime; } catch {}
+      }
+    });
+  }, [currentTime, isCropEditorOpen]);
 
   // Strictly pause all video and companion audio elements when processing or when processing finishes
   const prevProcessingRef = useRef(isProcessing);
@@ -1004,7 +1042,15 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
     const nextState = !isPlaying;
     setIsPlaying(nextState);
     const allVideos = containerRef.current?.querySelectorAll("video") || [];
+    const masterTime = (videoRef?.current && !isNaN(videoRef.current.currentTime) && videoRef.current.readyState >= 1)
+      ? videoRef.current.currentTime
+      : currentTime;
     allVideos.forEach((vid) => {
+      if (vid.getAttribute("data-background") !== "true" && vid.readyState >= 1 && !vid.seeking) {
+        if (Math.abs(vid.currentTime - masterTime) > 0.25) {
+          try { vid.currentTime = masterTime; } catch {}
+        }
+      }
       if (nextState) {
         vid.play().catch(() => {});
       } else {
@@ -1012,6 +1058,9 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
       }
     });
     if (audioRef.current) {
+      if (audioRef.current.readyState >= 1 && !audioRef.current.seeking && Math.abs(audioRef.current.currentTime - masterTime) > 0.25) {
+        try { audioRef.current.currentTime = masterTime; } catch {}
+      }
       if (nextState) {
         audioRef.current.play().catch(() => {});
       } else {
@@ -1114,6 +1163,20 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
         try { aud.currentTime = v.currentTime; } catch {}
       }
     }
+
+    // Keep secondary split-screen video(s) (e.g., Bottom CroppedVideo / Speaker 2) tightly locked to master video clock
+    const allVideos = containerRef.current?.querySelectorAll("video") || [];
+    allVideos.forEach((vid) => {
+      if (vid === v || vid.getAttribute("data-background") === "true") return;
+      if (vid.readyState >= 1 && !vid.seeking && Math.abs(vid.currentTime - v.currentTime) > 0.35) {
+        try { vid.currentTime = v.currentTime; } catch {}
+      }
+      if (!v.paused && vid.paused && vid.readyState >= 2) {
+        vid.play().catch(() => {});
+      } else if (v.paused && !vid.paused) {
+        vid.pause();
+      }
+    });
 
     // Segment preview looping if custom duration mode and loopSegment is active
     if (durationMode === "custom" && loopSegment) {
@@ -1362,6 +1425,8 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                       youtubeId={youtubeId}
                       crop={cropTop}
                       isMuted={isMuted || Boolean(activeAudioUrl)}
+                      isPlaying={isPlaying}
+                      syncTime={currentTime}
                       onTimeUpdate={handleTimeUpdate}
                       onLoadedMetadata={handleLoadedMetadata}
                       label="Top Crop (Amber)"
@@ -1404,7 +1469,9 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                       src={activeVideoUrl}
                       youtubeId={youtubeId}
                       crop={cropBottom}
-                      isMuted={isMuted || Boolean(activeAudioUrl)}
+                      isMuted={true}
+                      isPlaying={isPlaying}
+                      syncTime={currentTime}
                       label="Bottom Crop (Cyan)"
                     />
                   </div>
