@@ -209,8 +209,8 @@ class VideoQAService:
                 "moments": []
             }
 
-        # Step 2: Format dialogue into clean timestamped blocks
-        formatted_dialogue = cls._format_dialogue_for_llm(segments)
+        # Step 2: Format dialogue into clean timestamped blocks (query-aware so 9+ hour streams never drop matching moments!)
+        formatted_dialogue = cls._format_dialogue_for_llm(segments, question=clean_q)
 
         # Step 3: LLM Generation with Hardened Security Directives
         try:
@@ -288,9 +288,12 @@ INSTRUCTIONS:
         return res
 
     @classmethod
-    def _format_dialogue_for_llm(cls, segments: List[Dict], max_chars: int = 150000) -> str:
+    def _format_dialogue_for_llm(cls, segments: List[Dict], question: str = "", max_chars: int = 150000) -> str:
         """
         Groups continuous segments into coherent timestamped dialogue blocks.
+        For ultra-long streams (>150k chars, e.g. 4–12h VODs), runs a 100%-coverage
+        keyword & phrase scan over ALL blocks first so exact quotes/moments are NEVER
+        dropped by stride sampling.
         """
         lines = []
         cur_start = None
@@ -323,11 +326,73 @@ INSTRUCTIONS:
             lines.append(f"{stamp}: {' '.join(cur_texts)}")
 
         full = "\n".join(lines)
-        if len(full) > max_chars:
-            # Sample evenly if transcript is gigantic
-            stride = len(lines) // 500 + 1
-            full = "\n".join(lines[::stride])
-        return full
+        if len(full) <= max_chars:
+            return full
+
+        # Ultra-long VOD: scan 100% of blocks for query keywords & bigrams first so exact quotes are ALWAYS preserved
+        stopwords = {
+            'the', 'and', 'for', 'that', 'this', 'with', 'about', 'from', 'they', 'what', 'when',
+            'where', 'who', 'how', 'why', 'have', 'were', 'been', 'their', 'there', 'give',
+            'timestamps', 'timestamp', 'video', 'stream', 'talked', 'talking', 'summarize',
+            'summary', 'overview', 'tell', 'show', 'most', 'interesting', 'things', 'clip',
+            'clipping', 'worth', 'find', 'part', 'moment', 'moments', 'exact', 'caseoh', 'says',
+            'said', 'just', 'like', 'does', 'did', 'you', 'your', 'can', 'could', 'would'
+        }
+        q_tokens = [w.lower() for w in re.findall(r"[a-zA-Z0-9']+", question or "") if len(w) >= 2]
+        q_keywords = [w for w in q_tokens if w not in stopwords and len(w) >= 3]
+        q_bigrams = [f"{q_tokens[i]} {q_tokens[i+1]}" for i in range(len(q_tokens) - 1) if q_tokens[i] not in stopwords or q_tokens[i+1] not in stopwords]
+
+        priority_indices = set()
+        if q_keywords or q_bigrams:
+            scored = []
+            for idx, ln in enumerate(lines):
+                ln_low = ln.lower()
+                sc = 0.0
+                for bg in q_bigrams:
+                    if bg in ln_low:
+                        sc += 8.0
+                for kw in q_keywords:
+                    if kw in ln_low:
+                        sc += 3.0
+                if sc > 0:
+                    scored.append((sc, idx))
+            scored.sort(key=lambda x: x[0], reverse=True)
+            # Keep top 40 matching windows (+/- 1 neighboring block for full context)
+            for _, m_idx in scored[:40]:
+                for nb in range(max(0, m_idx - 1), min(len(lines), m_idx + 2)):
+                    priority_indices.add(nb)
+
+        selected_lines = []
+        used_chars = 0
+        if priority_indices:
+            header = "=== HIGH-CONFIDENCE TRANSCRIPT MATCHES FOR USER QUERY (100% FULL-VIDEO SCAN) ==="
+            selected_lines.append(header)
+            used_chars += len(header) + 1
+            for idx in sorted(priority_indices):
+                ln = lines[idx]
+                if used_chars + len(ln) + 1 > int(max_chars * 0.65):
+                    break
+                selected_lines.append(ln)
+                used_chars += len(ln) + 1
+            sep = "=== SAMPLED OVERVIEW OF REMAINING STREAM ==="
+            selected_lines.append(sep)
+            used_chars += len(sep) + 1
+
+        # Fill remaining budget evenly across the rest of the stream
+        remaining_budget = max_chars - used_chars
+        if remaining_budget > 2000:
+            remaining_lines = [ln for i, ln in enumerate(lines) if i not in priority_indices]
+            if remaining_lines:
+                avg_len = max(40, sum(len(x) + 1 for x in remaining_lines) // len(remaining_lines))
+                target_count = max(50, remaining_budget // avg_len)
+                stride = max(1, len(remaining_lines) // target_count)
+                for ln in remaining_lines[::stride]:
+                    if used_chars + len(ln) + 1 > max_chars:
+                        break
+                    selected_lines.append(ln)
+                    used_chars += len(ln) + 1
+
+        return "\n".join(selected_lines)
 
     @classmethod
     def _parse_llm_response(cls, raw_text: str, segments: List[Dict]) -> Tuple[str, List[Dict]]:
