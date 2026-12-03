@@ -1303,16 +1303,44 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                       {previewError || "This YouTube video is unavailable, private, or deleted. Please verify the URL or try another link."}
                     </p>
                   </div>
-                  {onRetryPreview && (
-                    <button
-                      type="button"
-                      onClick={onRetryPreview}
-                      className="px-3.5 py-1.5 rounded-xl bg-emerald-400 text-black text-xs font-bold hover:bg-emerald-300 transition-all cursor-pointer shadow-md flex items-center gap-1.5"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Retry Stream</span>
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {onRetryPreview && (
+                      <button
+                        type="button"
+                        onClick={onRetryPreview}
+                        className="px-3.5 py-1.5 rounded-xl bg-emerald-400 text-black text-xs font-bold hover:bg-emerald-300 transition-all cursor-pointer shadow-md flex items-center gap-1.5"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Retry Stream</span>
+                      </button>
+                    )}
+                    {previewError && /age|sign-in|sign in/i.test(previewError) && (
+                      <label className="px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-bold transition-all cursor-pointer shadow-md flex items-center gap-1.5">
+                        <span>Import cookies.txt</span>
+                        <input
+                          type="file"
+                          accept=".txt"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = "";
+                            if (!f) return;
+                            try {
+                              const fd = new FormData();
+                              fd.append("file", f);
+                              const res = await fetch("http://127.0.0.1:8000/api/youtube_cookies", {
+                                method: "POST",
+                                body: fd,
+                              });
+                              if (res.ok && onRetryPreview) {
+                                onRetryPreview();
+                              }
+                            } catch {}
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

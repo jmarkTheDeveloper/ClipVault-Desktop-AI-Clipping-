@@ -130,6 +130,36 @@ class YouTubeDownloader:
             return parse_qs(urlparse(url).query).get('v', [None])[0]
         return None
 
+    @staticmethod
+    def resolve_cookiefile(temp_dir: Optional[str] = None) -> Optional[str]:
+        """
+        Locates a user-provided Netscape cookies.txt file for authenticated YouTube sessions
+        (e.g. age-restricted videos). Checks:
+          1. ~/.clipvault/cookies.txt
+          2. engine/cookies.txt
+          3. YOUTUBE_COOKIES_CONTENT env var
+        """
+        candidates = [
+            Path.home() / ".clipvault" / "cookies.txt",
+            Path(__file__).resolve().parent.parent / "cookies.txt",
+        ]
+        for cp in candidates:
+            try:
+                if cp.exists() and cp.is_file() and cp.stat().st_size > 20:
+                    return str(cp)
+            except Exception:
+                continue
+
+        if YOUTUBE_COOKIES_CONTENT and "PASTE" not in YOUTUBE_COOKIES_CONTENT:
+            try:
+                target_dir = temp_dir or str(TEMP_DIR)
+                with tempfile.NamedTemporaryFile(mode='w+', delete=False, dir=target_dir, suffix='.txt', encoding='utf-8') as cookie_file:
+                    cookie_file.write(YOUTUBE_COOKIES_CONTENT)
+                    return cookie_file.name
+            except Exception:
+                pass
+        return None
+
     def _get_base_opts(self) -> Dict[str, Any]:
         """Returns standard resilient yt-dlp options with JS runtime for full 4K/1080p adaptive manifest extraction."""
         node_path = shutil.which('node') or (r'C:\Program Files\nodejs\node.exe' if os.path.exists(r'C:\Program Files\nodejs\node.exe') else None)
@@ -177,13 +207,9 @@ class YouTubeDownloader:
             'js_runtimes': js_runtimes,
         }
 
-        if YOUTUBE_COOKIES_CONTENT and "PASTE" not in YOUTUBE_COOKIES_CONTENT:
-            try:
-                with tempfile.NamedTemporaryFile(mode='w+', delete=False, dir=self.temp_dir, suffix='.txt') as cookie_file:
-                    cookie_file.write(YOUTUBE_COOKIES_CONTENT)
-                    opts['cookiefile'] = cookie_file.name
-            except Exception:
-                pass
+        cookie_path = self.resolve_cookiefile(self.temp_dir)
+        if cookie_path:
+            opts['cookiefile'] = cookie_path
 
         return opts
 

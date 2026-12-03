@@ -1804,11 +1804,14 @@ def get_video_info(url: str, refresh: bool = False):
 
         def _extract_fresh_info():
             # Fast path without spawning external Node.js process unless needed (~1.2s faster)
+            cookie_path = YouTubeDownloader.resolve_cookiefile()
             fast_opts = {
                 'quiet': True,
                 'no_warnings': True,
                 'skip_download': True,
             }
+            if cookie_path:
+                fast_opts['cookiefile'] = cookie_path
             fresh = None
             try:
                 with yt_dlp.YoutubeDL(fast_opts) as ydl:
@@ -1824,6 +1827,8 @@ def get_video_info(url: str, refresh: bool = False):
                     'skip_download': True,
                     'js_runtimes': js_runtimes,
                 }
+                if cookie_path:
+                    fallback_opts['cookiefile'] = cookie_path
                 with yt_dlp.YoutubeDL(fallback_opts) as ydl:
                     fresh = ydl.extract_info(clean_url, download=False)
 
@@ -1973,6 +1978,65 @@ def get_video_info(url: str, refresh: bool = False):
             "url": None,
             "error": clean_err
         }
+
+@app.get("/api/youtube_cookies")
+def get_youtube_cookies_status():
+    """Returns whether a local user-provided YouTube cookies.txt session file is configured."""
+    from services.youtube_downloader_yt_dlp import YouTubeDownloader
+    cookie_path = YouTubeDownloader.resolve_cookiefile()
+    return {
+        "configured": bool(cookie_path),
+        "path": cookie_path or "",
+    }
+
+
+@app.post("/api/youtube_cookies")
+async def upload_youtube_cookies(file: UploadFile = File(...)):
+    """Saves a user-exported Netscape cookies.txt file to ~/.clipvault/cookies.txt for authenticated YouTube access."""
+    try:
+        raw = await file.read()
+        if not raw or len(raw) < 20:
+            raise HTTPException(status_code=400, detail="Empty or invalid cookies.txt file.")
+        if len(raw) > 5 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="cookies.txt file is too large (max 5 MB).")
+        text = raw.decode("utf-8", errors="replace")
+        # Basic sanity check: Netscape cookies.txt has header or tab-separated cookie rows
+        has_cookie_rows = any("\t" in line and not line.lstrip().startswith("#") for line in text.splitlines())
+        if not has_cookie_rows:
+            raise HTTPException(status_code=400, detail="File does not appear to be a valid Netscape cookies.txt export.")
+
+        vault_dir = Path.home() / ".clipvault"
+        vault_dir.mkdir(parents=True, exist_ok=True)
+        dest = vault_dir / "cookies.txt"
+        dest.write_text(text, encoding="utf-8")
+
+        # Clear cached video_info so the next /api/video_info request uses the newly imported cookies
+        try:
+            from services.youtube_downloader_yt_dlp import _VIDEO_INFO_CACHE
+            _VIDEO_INFO_CACHE.clear()
+        except Exception:
+            pass
+
+        return {"success": True, "path": str(dest)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to save cookies.txt: {e}")
+
+
+@app.delete("/api/youtube_cookies")
+def clear_youtube_cookies():
+    """Removes locally saved YouTube cookies.txt files."""
+    removed = False
+    for cp in (Path.home() / ".clipvault" / "cookies.txt", Path(__file__).resolve().parent / "cookies.txt"):
+        try:
+            if cp.exists():
+                cp.unlink()
+                removed = True
+        except Exception:
+            pass
+    return {"success": True, "removed": removed}
+
 
 import urllib.parse
 
