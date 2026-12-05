@@ -169,6 +169,117 @@ class AISelector:
             cap.release()
         return frames
 
+    def _extract_audio_energy_peaks(self, video_path: str, video_duration: float, max_peaks: int = 16) -> List[Dict[str, float]]:
+        """
+        Acoustic Scream / Laugh / Jumpscare Peak Sensor:
+        Streams 4kHz mono PCM directly from ffmpeg into NumPy (<2s even on long videos),
+        computes 1-second RMS energy z-scores, and returns the top separated acoustic spikes.
+        """
+        if not video_path or not os.path.exists(str(video_path)) or float(video_duration or 0) < 30.0:
+            return []
+        try:
+            import subprocess
+            import numpy as np
+            import imageio_ffmpeg
+
+            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+            sr = 4000
+            cmd = [
+                ffmpeg_exe, "-v", "error", "-i", str(video_path),
+                "-vn", "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"
+            ]
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=25)
+            if proc.returncode != 0 or not proc.stdout:
+                return []
+
+            samples = np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32)
+            n_secs = len(samples) // sr
+            if n_secs < 20:
+                return []
+
+            blocks = samples[:n_secs * sr].reshape(n_secs, sr)
+            rms = np.sqrt(np.mean(blocks * blocks, axis=1) + 1e-6)
+            med = float(np.median(rms))
+            std = float(np.std(rms)) + 1e-6
+            z = (rms - med) / std
+
+            # Skip intro (first 45s on long videos) and outro (last 15s)
+            min_sec = 45 if n_secs > 180 else 5
+            max_sec = max(min_sec + 1, n_secs - 15)
+            candidates = []
+            for sec in range(min_sec, max_sec):
+                if z[sec] >= 1.35:
+                    candidates.append((float(z[sec]), float(sec)))
+
+            candidates.sort(reverse=True)
+            picked: List[Dict[str, float]] = []
+            for score_z, sec_t in candidates:
+                if len(picked) >= max_peaks:
+                    break
+                if all(abs(sec_t - p['time']) >= 22.0 for p in picked):
+                    picked.append({'time': sec_t, 'intensity': round(score_z, 2)})
+
+            picked.sort(key=lambda x: x['time'])
+            if picked:
+                print(f"[AISelector Audio Sensor] Detected {len(picked)} high-energy scream/laugh/jumpscare peaks.")
+            return picked
+        except Exception as ae:
+            print(f"[AISelector Audio Sensor] Notice: {ae}")
+            return []
+
+    def _build_candidate_contact_sheets(self, video_path: str, candidates: List[Dict[str, Any]], max_candidates: int = 10) -> List[bytes]:
+        """
+        Visual Viral Inspector:
+        For each candidate clip, samples 4 frames (start+1.5s, 33%, 66%, end-1.5s),
+        stitches them into a crisp 480x270 2x2 contact sheet labeled with 'CANDIDATE #i',
+        so Pass 2 Gemini can visually reject boring menus, chat-reading, or dead hallways.
+        """
+        if not video_path or not os.path.exists(str(video_path)) or not candidates:
+            return []
+        import cv2
+        import numpy as np
+
+        sheets: List[bytes] = []
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            return []
+        try:
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            for idx, c in enumerate(candidates[:max_candidates]):
+                st = float(c.get('start', 0.0))
+                et = float(c.get('end', st + 30.0))
+                dur = max(4.0, et - st)
+                pts = [
+                    st + min(1.5, dur * 0.10),
+                    st + dur * 0.35,
+                    st + dur * 0.68,
+                    max(st + 1.0, et - min(1.5, dur * 0.10)),
+                ]
+                tiles = []
+                for t in pts:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(max(0.0, t) * fps))
+                    ret, fr = cap.read()
+                    if ret and fr is not None:
+                        tiles.append(cv2.resize(fr, (240, 135), interpolation=cv2.INTER_AREA))
+                    else:
+                        tiles.append(np.zeros((135, 240, 3), dtype=np.uint8))
+
+                top_row = np.hstack([tiles[0], tiles[1]])
+                bot_row = np.hstack([tiles[2], tiles[3]])
+                grid = np.vstack([top_row, bot_row])
+                # Stamp candidate header banner so Gemini maps each visual sheet to the exact candidate_id
+                cv2.rectangle(grid, (0, 0), (480, 22), (0, 0, 0), -1)
+                lbl = f"CANDIDATE #{idx} ({int(st//60):02d}:{int(st%60):02d}-{int(et//60):02d}:{int(et%60):02d})"
+                cv2.putText(grid, lbl, (8, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (80, 255, 160), 1, cv2.LINE_AA)
+                ok, buf = cv2.imencode('.jpg', grid, [cv2.IMWRITE_JPEG_QUALITY, 72])
+                if ok:
+                    sheets.append(buf.tobytes())
+        except Exception as cs_err:
+            print(f"[AISelector Visual Inspector] Contact sheet notice: {cs_err}")
+        finally:
+            cap.release()
+        return sheets
+
     def _call_openai_compatible(self, base_url: str, model: str, prompt: str, image_frames: list = None, api_key_override: str = None) -> str:
         """Universal fast caller for OpenAI, Groq, DeepSeek, Moonshot, Qwen, or Custom Proxy."""
         eff_key = api_key_override or self.api_key
@@ -1886,6 +1997,14 @@ class AISelector:
             valid_chs = [f"{float(c.get('start_time',0)):.0f}s-{float(c.get('end_time',0)):.0f}s: '{c.get('title','')}'" for c in chapters if isinstance(c, dict) and not self._is_intro_or_banned_chapter(c.get('title', ''))]
             if valid_chs:
                 retention_context_lines.append("VIDEO TOPIC CHAPTERS (Skip any Intro/Sponsor chapters): " + " | ".join(valid_chs[:15]))
+        # Extract real acoustic energy peaks (screams, explosive laughs, jumpscare hits) when media file is available
+        audio_peaks = self._extract_audio_energy_peaks(video_path, video_duration, max_peaks=16) if video_path else []
+        if audio_peaks:
+            pk_strs = [f"{int(p['time'])}s (intensity {p['intensity']}x)" for p in audio_peaks]
+            retention_context_lines.append(
+                "LOUDEST AUDIO ENERGY / SCREAM / LAUGH / JUMPSCARE SPIKES (HUGE viral signal — start 4-8s BEFORE these timestamps so viewers see the buildup AND the reaction!): "
+                + ", ".join(pk_strs)
+            )
         retention_guidance = "\n".join(retention_context_lines)
 
         has_api_key = self._has_any_cloud_key()
@@ -2059,7 +2178,7 @@ Return ONLY valid JSON:
 
             validated_clips = []
             if len(transcript_with_timestamps) <= 165000:
-                ask_n = max(n + 3, min(14, int(round(n * 1.5))))
+                ask_n = max(n + 5, min(18, int(round(n * 1.8))))
                 print(f"[AISelector] {self.provider.upper()} Pass 1: Reading FULL transcript ({len(transcript_with_timestamps)} chars, {video_duration/60:.1f}m) to find {ask_n} viral candidates...")
                 prompt = _build_viral_story_prompt(transcript_with_timestamps, ask_n)
                 response = self._generate_with_fallback(
@@ -2109,13 +2228,19 @@ Return ONLY valid JSON:
                         deduped_clips.append(c)
             validated_clips = deduped_clips
 
-            # ── PASS 2: YouTube Shorts Retention Critic & Surgical Boundary Refinement ──
-            # Inspects the exact raw cues (-22s pre-context / +18s post-context) of every candidate clip so the AI
-            # pulls in missing comedy setups/triggers, keeps the full punchline + reaction, trims dead filler or
-            # next-event bleed, and drops boring/hanging clips.
+            # ── PASS 2: Multimodal 1M-View Viral Inspector & Surgical Boundary Refinement ──
+            # Visually inspects 2x2 contact sheets of each candidate (when video_path exists), checks real
+            # acoustic scream/laugh peaks, rejects boring donation/menu/NPC-filler clips, and surgically
+            # locks start/end to exact raw cues (-22s pre-context / +18s post-context).
             if validated_clips and segments:
                 try:
-                    critic_pool = validated_clips[:min(len(validated_clips), max(n + 3, n))]
+                    critic_pool = validated_clips[:min(len(validated_clips), max(n + 5, min(14, n * 2)))]
+                    candidate_sheets = self._build_candidate_contact_sheets(video_path, critic_pool, max_candidates=10) if video_path else []
+                    visual_clause = (
+                        f"VISUAL INSPECTION ENABLED: {len(candidate_sheets)} labeled 2x2 contact sheets (CANDIDATE #0..#{len(candidate_sheets)-1}) are attached. "
+                        "LOOK at each candidate's actual frames! INSTANTLY REJECT candidates showing pre-game menus, desktop/chat-reading with no action, static NPC lore exposition, or empty walking hallways!\n"
+                        if candidate_sheets else ""
+                    )
                     critic_blocks = []
                     for idx_c, c_item in enumerate(critic_pool):
                         w_lo = max(0.0, float(c_item['start']) - 22.0)
@@ -2134,27 +2259,36 @@ Return ONLY valid JSON:
                             visible_cues = cue_lines[:60] + ["... [middle of story omitted for brevity] ..."] + cue_lines[-70:]
                         else:
                             visible_cues = cue_lines
+                        win_peaks = [f"{int(p['time'])}s ({p['intensity']}x)" for p in audio_peaks if w_lo <= p['time'] <= w_hi]
+                        peak_tag = f" | Audio Scream/Laugh Spikes: {', '.join(win_peaks)}" if win_peaks else ""
                         critic_blocks.append(
-                            f"CANDIDATE #{idx_c} (Draft: {c_item['start']:.2f}s - {c_item['end']:.2f}s | Title: {c_item['title']})\n"
+                            f"CANDIDATE #{idx_c} (Draft: {c_item['start']:.2f}s - {c_item['end']:.2f}s | Title: {c_item['title']}{peak_tag})\n"
                             + "\n".join(visible_cues)
                         )
 
-                    critic_prompt = f"""You are a ruthless 10M-view YouTube Shorts / TikTok / Reels Retention & Comedy Editor.
-Most funny and viral clips fail for 4 reasons:
-(A) DEAD OPENING: Starting on leftover tail from the previous topic ("You know what I mean?", "Anyway, chat...", "[laughter]", "So, um yeah...") -> viewers swipe away in second 1!
-(B) MISSING COMEDY SETUP / HANGING CONTEXT: Starting mid-joke or mid-rant WITHOUT the trigger that makes it funny (e.g., the chat message he read aloud, the customer walking up, spotting the monster "Wait a minute, who is that?", or the setup question) -> cold viewers don't get why it's funny and leave!
-(C) CUT-OFF PUNCHLINE OR MISSING REACTION: Cutting 2–8 seconds too early before the hilarious callback, realization, or disbelief reaction lands ("I'mma start calling them CGC's", "Are you actually serious, bro?"), OR cutting off mid-sentence ("I thought something...").
-(D) NEXT-EVENT BLEED: Letting a brand-new unrelated event/jumpscare/customer after a silence gap bleed onto the end of a finished joke and get chopped mid-sentence!
+                    critic_prompt = f"""You are a RUTHLESS 1M-View YouTube Shorts / TikTok / Reels Viral Inspector.
+Your job is to INSPECT every candidate like a human top-1% clipper and REJECT boring filler so ONLY genuinely funny, shocking, or scroll-stopping clips survive!
+{visual_clause}
+INSTANT DISQUALIFY -> set `"verdict": "REJECT"` and `retention_score <= 45` if a candidate is ANY of:
+- Pre-game intro, donation/chat-reading housekeeping, stream setup, or menu screens (e.g. reading random chat messages before the game even starts!).
+- Boring NPC exposition/dialogue, slow chores, quiet walking, or long dead silence (>5s).
+- Starts AFTER the jumpscare/scream/punchline already happened (check the Audio Scream/Laugh Spikes — if a spike is in the pre-context, pull `refined_start` 4–8s BEFORE the spike, otherwise REJECT!).
+- Weak/unfunny clip where a cold viewer scrolling TikTok would swipe away in 2 seconds.
 
-Inspect EVERY single candidate below (return an entry for ALL {len(critic_pool)} candidates) with its exact raw caption cues (including 22s BEFORE and 18s AFTER the draft cut):
-1. Pick `refined_start`: the EXACT `[start]` cue timestamp where the comedy trigger, setup question, or story premise genuinely begins.
-   - EXPAND BACKWARD into the 22s pre-context whenever the trigger/setup that explains WHY it's funny sits just before the draft start!
-   - TRIM dead filler or previous-topic tails ("Anyway, chat...", "You know what I mean?", "[laughter]"). NEVER start mid-sentence or on "and...", "so...", "but...", "he's...", or "the guy..." without the setup!
-2. Pick `refined_end`: the EXACT `[end]` cue timestamp where the punchline + comedic reaction/button lands on a COMPLETE spoken sentence.
-   - EXPAND FORWARD into the 18s post-context if the real punchline, callback, or hilarious reaction happens right after the draft end!
-   - TRIM BACKWARD if a new unrelated event/jumpscare/topic starts after the joke already resolved! NEVER cut mid-sentence and NEVER end on an unanswered setup question!
-   - **STRICT DURATION CAP**: Target **{t_dur}s**, strictly between **{min_dur_guide}s and {max_dur_guide}s** (HARD CAP: **{max_dur_guide}s** — NEVER exceed {max_dur_guide}s!). If a candidate is longer than {max_dur_guide}s, tighten `refined_start` and `refined_end` to the tightest complete setup -> punchline -> reaction arc that fits inside {max_dur_guide}s.
-3. Assign `retention_score` (0-99): Score brutally on Cold-Viewer Comedy/Story Context (does a stranger immediately get WHY it's funny from second 1 to the final punchline?) so ONLY the top {n} clips win!
+Most clips also fail for 4 editing errors you MUST fix on `"APPROVE"` clips:
+(A) DEAD OPENING: Trim leftover tails ("Anyway, chat...", "You know what I mean?", "[laughter]").
+(B) MISSING COMEDY SETUP / HANGING CONTEXT: Expand backward into the 22s pre-context to include the trigger that explains WHY it's funny.
+(C) CUT-OFF PUNCHLINE OR MISSING REACTION: Expand forward into the 18s post-context so the laugh/callback lands cleanly on a COMPLETE sentence.
+(D) NEXT-EVENT BLEED: Trim backward before an unrelated new topic/jumpscare starts after a silence gap.
+
+Inspect EVERY single candidate below (return an entry for ALL {len(critic_pool)} candidates) with its exact raw caption cues (-22s pre / +18s post):
+1. Set `verdict`: `"APPROVE"` ONLY if a stranger would genuinely laugh, jump, or watch to the end; otherwise `"REJECT"`.
+2. Pick `refined_start` and `refined_end` (EXACT cue timestamps):
+   - **STRICT DURATION CAP**: Target **{t_dur}s**, strictly between **{min_dur_guide}s and {max_dur_guide}s** (HARD CAP: **{max_dur_guide}s** — NEVER exceed {max_dur_guide}s!).
+3. Assign an HONEST `retention_score` (0-99) — DO NOT inflate boring clips to 95+!
+   - `90-99`: True 1M-view banger (instant 2s hook + genuine laugh/shock + complete payoff).
+   - `75-89`: Solid, engaging clip worth posting.
+   - `15-55`: Boring/weak/housekeeping (`"REJECT"`).
 4. Polish `title` (4-8 punchy curiosity words) and `hook_title` (3-5 on-screen words).
 
 CANDIDATES WITH EXACT RAW CUES:
@@ -2167,17 +2301,22 @@ Return ONLY valid JSON:
   "refined": [
     {{
       "candidate_id": 0,
+      "verdict": "APPROVE",
       "refined_start": 407.00,
       "refined_end": 460.20,
-      "retention_score": 96,
+      "retention_score": 94,
       "title": "Punchy Viral Title",
       "hook_title": "3-5 Word Hook",
-      "reason": "1-sentence explanation of the exact setup trigger, hook, and complete punchline/reaction"
+      "reason": "1-sentence explanation of why this passes or fails the 1M-view test"
     }}
   ]
 }}"""
-                    print(f"[AISelector] {self.provider.upper()} Pass 2: Running YouTube Shorts Retention Critic on {len(critic_pool)} candidates...")
-                    c_resp = self._generate_with_fallback(critic_prompt, generation_config={"response_mime_type": "application/json"})
+                    print(f"[AISelector] {self.provider.upper()} Pass 2: Running Multimodal 1M-View Viral Inspector on {len(critic_pool)} candidates ({len(candidate_sheets)} visual sheets)...")
+                    c_resp = self._generate_with_fallback(
+                        critic_prompt,
+                        generation_config={"response_mime_type": "application/json"},
+                        image_frames=candidate_sheets if candidate_sheets else None
+                    )
                     c_raw = getattr(c_resp, "text", str(c_resp)).strip()
                     if c_raw.startswith("```"):
                         c_pts = c_raw.split("```")
@@ -2282,11 +2421,20 @@ Return ONLY valid JSON:
                                         base['start'] = round(max(0.0, best_s - 0.06), 2)
                                         base['end'] = round(min(float(video_duration), best_e + 0.12), 2)
                                         base['duration'] = round(base['end'] - base['start'], 2)
+                            verdict = str(r_item.get("verdict", "APPROVE") or "APPROVE").strip().upper()
                             if r_item.get("retention_score") is not None:
                                 hm_pk, _ = self._compute_heatmap_score(base['start'], base['end'], heatmap)
-                                new_sc = max(60, min(99, int(r_item["retention_score"]) + int(hm_pk * 4)))
+                                raw_sc = int(r_item["retention_score"])
+                                if verdict == "REJECT":
+                                    new_sc = max(15, min(45, raw_sc))
+                                    print(f"[AISelector Inspector] REJECTED Candidate #{cid} ('{base.get('title', '')}', score={new_sc}): {str(r_item.get('reason', ''))[:100]}")
+                                else:
+                                    new_sc = max(50, min(99, raw_sc + int(hm_pk * 4)))
                                 base['virality_score'] = new_sc
                                 base['sub_scores'] = normalize_sub_scores(base.get('sub_scores'), new_sc).to_dict()
+                            elif verdict == "REJECT":
+                                base['virality_score'] = 35
+                                base['sub_scores'] = normalize_sub_scores(base.get('sub_scores'), 35).to_dict()
                             if r_item.get("title") and len(str(r_item["title"]).strip()) >= 8:
                                 base['title'] = str(r_item["title"]).strip().strip('"\'')[:56]
                                 base['content_title'] = base['title']
