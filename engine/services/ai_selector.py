@@ -2228,6 +2228,7 @@ Return ONLY valid JSON:
                         deduped_clips.append(c)
             validated_clips = deduped_clips
 
+            inspector_filtered = False
             # ── PASS 2: Multimodal 1M-View Viral Inspector & Surgical Boundary Refinement ──
             # Visually inspects 2x2 contact sheets of each candidate (when video_path exists), checks real
             # acoustic scream/laugh peaks, rejects boring donation/menu/NPC-filler clips, and surgically
@@ -2422,19 +2423,20 @@ Return ONLY valid JSON:
                                         base['end'] = round(min(float(video_duration), best_e + 0.12), 2)
                                         base['duration'] = round(base['end'] - base['start'], 2)
                             verdict = str(r_item.get("verdict", "APPROVE") or "APPROVE").strip().upper()
+                            base['_verdict'] = verdict
                             if r_item.get("retention_score") is not None:
                                 hm_pk, _ = self._compute_heatmap_score(base['start'], base['end'], heatmap)
                                 raw_sc = int(r_item["retention_score"])
                                 if verdict == "REJECT":
                                     new_sc = max(15, min(45, raw_sc))
-                                    print(f"[AISelector Inspector] REJECTED Candidate #{cid} ('{base.get('title', '')}', score={new_sc}): {str(r_item.get('reason', ''))[:100]}")
+                                    print(f"[AISelector Inspector] REJECTED & DROPPED Candidate #{cid} ('{base.get('title', '')}', score={new_sc}): {str(r_item.get('reason', ''))[:100]}")
                                 else:
                                     new_sc = max(50, min(99, raw_sc + int(hm_pk * 4)))
                                 base['virality_score'] = new_sc
-                                base['sub_scores'] = normalize_sub_scores(base.get('sub_scores'), new_sc).to_dict()
+                                base['sub_scores'] = normalize_sub_scores(None, new_sc).to_dict()
                             elif verdict == "REJECT":
                                 base['virality_score'] = 35
-                                base['sub_scores'] = normalize_sub_scores(base.get('sub_scores'), 35).to_dict()
+                                base['sub_scores'] = normalize_sub_scores(None, 35).to_dict()
                             if r_item.get("title") and len(str(r_item["title"]).strip()) >= 8:
                                 base['title'] = str(r_item["title"]).strip().strip('"\'')[:56]
                                 base['content_title'] = base['title']
@@ -2444,19 +2446,28 @@ Return ONLY valid JSON:
                                 base['reason'] = str(r_item["reason"]).strip()
                             refined_clips.append(base)
                         if refined_clips:
-                            # Keep any Pass 1 candidates omitted by Pass 2 at lower priority so we never drop back to heuristic padding
-                            for idx_rem, rem_item in enumerate(critic_pool):
-                                if idx_rem not in seen_cids:
-                                    rem_copy = dict(rem_item)
-                                    rem_copy['virality_score'] = max(60, int(rem_copy.get('virality_score', 80)) - 12)
-                                    refined_clips.append(rem_copy)
-                            refined_clips.sort(key=lambda x: x['virality_score'], reverse=True)
-                            validated_clips = refined_clips
+                            # HARD QUALITY GATE: Drop every REJECTed or sub-65 clip so boring filler is NEVER rendered!
+                            approved_clips = [
+                                c for c in refined_clips
+                                if c.get('_verdict') != 'REJECT' and int(c.get('virality_score', 0)) >= 65
+                            ]
+                            if approved_clips:
+                                approved_clips.sort(key=lambda x: x['virality_score'], reverse=True)
+                                dropped_cnt = len(refined_clips) - len(approved_clips)
+                                if dropped_cnt > 0:
+                                    print(f"[AISelector Inspector] Kept {len(approved_clips)} APPROVED bangers; permanently dropped {dropped_cnt} rejected/boring clip(s).")
+                                validated_clips = approved_clips
+                                inspector_filtered = True
+                            else:
+                                # Safety net: if every single candidate was rejected, keep only the single best one
+                                refined_clips.sort(key=lambda x: x['virality_score'], reverse=True)
+                                validated_clips = refined_clips[:1]
+                                inspector_filtered = True
                 except Exception as crit_err:
                     print(f"[AISelector] Pass 2 Retention Critic notice: {crit_err}. Keeping Pass 1 selections.")
 
-            if len(validated_clips) < n:
-                needed = n - len(validated_clips)
+            if (not inspector_filtered and len(validated_clips) < n) or not validated_clips:
+                needed = max(1, n - len(validated_clips))
                 print(f"[AISelector] Padding {needed} additional viral moments using Crowd-Retention & NLP Story Scorer...")
                 extra_excl = list(excluded_ranges or []) + [(d['start'], d['end']) for d in validated_clips]
                 extra = self._heuristic_viral_selector(segments, video_duration, needed, target_duration, topic=clean_topic, heatmap=heatmap, chapters=chapters, video_title=video_title, excluded_ranges=extra_excl)
@@ -2464,6 +2475,8 @@ Return ONLY valid JSON:
                     validated_clips.append(ex)
 
             top_n = validated_clips[:n]
+            for c_clean in top_n:
+                c_clean.pop('_verdict', None)
             top_n.sort(key=lambda x: x.get('start', 0.0))
 
             print(f"[AISelector] Selected top {len(top_n)} complete narrative clips (ordered by video timeline):")
