@@ -326,8 +326,9 @@ class YouTubeDownloader:
         ]
         if not direct:
             return None
-        # Prefer 360p/480p mp4 so ffmpeg -ss remote single-frame grabs take <0.4s each
+        # Prefer H.264 (avc1) 360p/480p mp4 so ffmpeg -ss remote single-frame grabs seek instantaneously (<0.5s)
         direct.sort(key=lambda f: (
+            1 if str(f.get("vcodec", "")).startswith("avc1") else 0,
             1 if f.get("ext") == "mp4" else 0,
             1 if 240 <= (f.get("height") or 0) <= 480 else 0,
             -(f.get("tbr") or 9999),
