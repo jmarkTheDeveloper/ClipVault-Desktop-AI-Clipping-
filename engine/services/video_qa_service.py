@@ -241,7 +241,8 @@ INSTRUCTIONS:
    - Provide exact start and end timestamps with clean boundaries.
    - Give each clip a punchy, click-worthy title (e.g. 'The Raw Truth About...', 'Unfiltered Confession').
    - Provide a 1-sentence explanation of why it will hook viewers in the first 3 seconds.
-4. At the very end of your response, output a valid JSON code block enclosed in ```json and ``` with a "moments" list containing all highlighted moments so the user can click to seek or clip them:
+4. At the very end of your response, output a valid JSON code block enclosed in ```json and ``` with a "moments" list containing all highlighted moments so the user can click to seek or clip them.
+   CRITICAL TIMESTAMP ACCURACY RULE: Every transcript line starts with `[<exact_start_seconds>s - <exact_end_seconds>s | HH:MM:SS - HH:MM:SS]`. You MUST copy `start` and `end` DIRECTLY from those decimal second numbers (never do manual HH:MM:SS math, and NEVER exceed the video's total length!):
 ```json
 {{
   "moments": [
@@ -315,14 +316,14 @@ INSTRUCTIONS:
                 cur_end = et
                 cur_texts.append(txt)
             else:
-                stamp = f"[{format_sec_to_stamp(cur_start)} - {format_sec_to_stamp(cur_end)}]"
+                stamp = f"[{cur_start:.1f}s - {cur_end:.1f}s | {format_sec_to_stamp(cur_start)} - {format_sec_to_stamp(cur_end)}]"
                 lines.append(f"{stamp}: {' '.join(cur_texts)}")
                 cur_start = st
                 cur_end = et
                 cur_texts = [txt]
 
         if cur_texts and cur_start is not None:
-            stamp = f"[{format_sec_to_stamp(cur_start)} - {format_sec_to_stamp(cur_end)}]"
+            stamp = f"[{cur_start:.1f}s - {cur_end:.1f}s | {format_sec_to_stamp(cur_start)} - {format_sec_to_stamp(cur_end)}]"
             lines.append(f"{stamp}: {' '.join(cur_texts)}")
 
         full = "\n".join(lines)
@@ -412,20 +413,64 @@ INSTRUCTIONS:
             json_str = raw_text.strip()
             answer_text = ""
 
+        max_vid_sec = max((float(s.get('end', float(s.get('start', 0.0)) + 2.0)) for s in (segments or []) if isinstance(s, dict)), default=0.0)
+
+        def _repair_and_clamp_bounds(st_val: float, et_val: float, raw_label: str = "") -> Tuple[float, float]:
+            st_f = max(0.0, float(st_val))
+            et_f = max(0.0, float(et_val))
+            # Auto-repair classic LLM HH:MM:SS -> (H*100+M):SS bug (e.g. 02:31:59 misread as 231:59 = 13919s on a 10499s video!)
+            if max_vid_sec > 0 and st_f > max_vid_sec:
+                # Check if label or total minutes encodes H*100 + M (e.g., 231:59 -> 2h 31m 59s = 9119s)
+                tot_mins = int(st_f // 60)
+                rem_secs = st_f % 60
+                if tot_mins >= 100:
+                    h_fix = tot_mins // 100
+                    m_fix = tot_mins % 100
+                    if m_fix < 60:
+                        repaired_st = h_fix * 3600.0 + m_fix * 60.0 + rem_secs
+                        if 0 <= repaired_st <= max_vid_sec:
+                            dur_orig = max(20.0, min(120.0, et_f - st_f)) if et_f > st_f else 50.0
+                            st_f = repaired_st
+                            et_f = min(max_vid_sec, repaired_st + dur_orig)
+                # Also try parsing raw_label if still out of range
+                if st_f > max_vid_sec and raw_label:
+                    lm = re.findall(r'(\d{1,3}):(\d{2})(?::(\d{2}))?', str(raw_label))
+                    if lm:
+                        p0, p1, p2 = lm[0]
+                        if p2:
+                            cand_s = int(p0) * 3600.0 + int(p1) * 60.0 + int(p2)
+                        elif int(p0) >= 100 and (int(p0) % 100) < 60:
+                            cand_s = (int(p0) // 100) * 3600.0 + (int(p0) % 100) * 60.0 + int(p1)
+                        else:
+                            cand_s = int(p0) * 60.0 + int(p1)
+                        if 0 <= cand_s <= max_vid_sec:
+                            dur_orig = max(20.0, min(120.0, et_f - st_f)) if et_f > st_f else 50.0
+                            st_f = cand_s
+                            et_f = min(max_vid_sec, cand_s + dur_orig)
+                # Final hard clamp so Ask ClipVault can NEVER return a timestamp past the end of the video
+                if st_f > max_vid_sec:
+                    st_f = max(0.0, max_vid_sec - 45.0)
+                    et_f = max_vid_sec
+            if et_f <= st_f:
+                et_f = st_f + 45.0
+            if max_vid_sec > 0 and et_f > max_vid_sec:
+                et_f = max_vid_sec
+            return round(st_f, 1), round(et_f, 1)
+
         if json_str:
             try:
                 data = json.loads(json_str)
                 if isinstance(data, dict) and "moments" in data:
                     for m in data["moments"]:
                         if isinstance(m, dict):
-                            st = float(m.get('start', 0.0))
-                            et = float(m.get('end', st + 45.0))
-                            if et <= st:
-                                et = st + 45.0
-                            label = m.get('label') or f"{format_sec_to_stamp(st)} - {format_sec_to_stamp(et)}"
+                            st_raw = float(m.get('start', 0.0))
+                            et_raw = float(m.get('end', st_raw + 45.0))
+                            st, et = _repair_and_clamp_bounds(st_raw, et_raw, str(m.get('label', '')))
+                            # Always format canonical label from the verified seconds (never trust raw '231:59'!)
+                            label = f"{format_sec_to_stamp(st)} - {format_sec_to_stamp(et)}"
                             moments.append({
-                                "start": round(st, 1),
-                                "end": round(et, 1),
+                                "start": st,
+                                "end": et,
                                 "label": label,
                                 "title": str(m.get('title', 'Highlighted Moment')),
                                 "reason": str(m.get('reason', ''))
@@ -440,13 +485,14 @@ INSTRUCTIONS:
                     ti_m = re.search(r'"title"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', obj_str)
                     re_m = re.search(r'"reason"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', obj_str)
                     if st_m:
-                        st = float(st_m.group(1))
-                        et = float(et_m.group(1)) if et_m else st + 50.0
+                        st_raw = float(st_m.group(1))
+                        et_raw = float(et_m.group(1)) if et_m else st_raw + 50.0
+                        st, et = _repair_and_clamp_bounds(st_raw, et_raw)
                         title_val = ti_m.group(1).replace('\\"', '"') if ti_m else f"Key Moment ({format_sec_to_stamp(st)})"
                         reason_val = re_m.group(1).replace('\\"', '"') if re_m else ""
                         moments.append({
-                            "start": round(st, 1),
-                            "end": round(et, 1),
+                            "start": st,
+                            "end": et,
                             "label": f"{format_sec_to_stamp(st)} - {format_sec_to_stamp(et)}",
                             "title": title_val,
                             "reason": reason_val

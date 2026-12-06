@@ -227,57 +227,200 @@ class AISelector:
             print(f"[AISelector Audio Sensor] Notice: {ae}")
             return []
 
-    def _build_candidate_contact_sheets(self, video_path: str, candidates: List[Dict[str, Any]], max_candidates: int = 10) -> List[bytes]:
+    def _extract_transcript_reaction_peaks(self, segments: List[Dict[str, Any]], video_duration: float, max_peaks: int = 18) -> List[Dict[str, Any]]:
         """
-        Visual Viral Inspector:
-        For each candidate clip, samples 4 frames (start+1.5s, 33%, 66%, end-1.5s),
-        stitches them into a crisp 480x270 2x2 contact sheet labeled with 'CANDIDATE #i',
-        so Pass 2 Gemini can visually reject boring menus, chat-reading, or dead hallways.
+        Zero-Download Reaction & Comedy Hotspot Sensor (<0.01s):
+        Scans 100% of caption segments for native [screaming]/[laughter]/[crying]/[gasp] bursts
+        and unfiltered creator panic/comedy/roast explosions (NEVER scripted NPC lore).
         """
-        if not video_path or not os.path.exists(str(video_path)) or not candidates:
+        if not segments:
             return []
+        min_sec = 45.0 if float(video_duration or 0) >= 300.0 else 5.0
+        max_sec = max(min_sec + 1.0, float(video_duration or 99999.0) - 10.0)
+
+        tag_rx = re.compile(r'\[(?:screaming|laughter|crying|gasp|cheering|applause)\]', re.I)
+        outburst_rx = re.compile(
+            r'\b(?:crap myself|sh\*t myself|poop myself|oh my lord|oh my god|lost your mind|'
+            r'are you serious|are you for real|what the heck|what the hell|no way|bro what|'
+            r'get out of my|back up off me|golly|let it crust|imma die|i thought i was dead|'
+            r'scared me so bad|chat look|chat did you|wait a minute|hold on bro|you lying)\b',
+            re.I
+        )
+
+        # Build 12-second rolling hotspot windows around tagged / high-energy cues
+        scored_windows = []
+        n_s = len(segments)
+        for i, seg in enumerate(segments):
+            if not isinstance(seg, dict):
+                continue
+            st = float(seg.get('start', 0.0))
+            if st < min_sec or st > max_sec:
+                continue
+            txt = str(seg.get('text', '') or '').strip()
+            if not txt:
+                continue
+
+            has_tag = bool(tag_rx.search(txt))
+            has_outburst = bool(outburst_rx.search(txt))
+            if not has_tag and not has_outburst:
+                continue
+
+            # Aggregate nearby cues (+/- 8s) to score cluster density (e.g. [screaming] + [laughter] + reaction!)
+            win_texts = []
+            sc = 0.0
+            tags_seen = set()
+            for j in range(max(0, i - 5), min(n_s, i + 7)):
+                sj = segments[j]
+                if not isinstance(sj, dict):
+                    continue
+                jst = float(sj.get('start', 0.0))
+                if abs(jst - st) > 10.0:
+                    continue
+                jtxt = re.sub(r'>>+\s*', '', str(sj.get('text', '') or '')).strip()
+                if not jtxt:
+                    continue
+                win_texts.append(jtxt)
+                for m in tag_rx.findall(jtxt):
+                    tl = m.lower()
+                    tags_seen.add(tl)
+                    if 'scream' in tl:
+                        sc += 18.0
+                    elif 'laugh' in tl or 'cry' in tl:
+                        sc += 15.0
+                    else:
+                        sc += 10.0
+                if outburst_rx.search(jtxt):
+                    sc += 10.0
+
+            # Huge bonus for scream + laugh combo (classic 1M-view horror/comedy viral moment!)
+            if '[screaming]' in tags_seen and '[laughter]' in tags_seen:
+                sc += 22.0
+            if sc >= 14.0:
+                snippet = " ".join(win_texts)[:135]
+                kind = "+".join(sorted(tags_seen)) if tags_seen else "viral_outburst"
+                scored_windows.append((sc, st, kind, snippet))
+
+        scored_windows.sort(key=lambda x: x[0], reverse=True)
+        picked: List[Dict[str, Any]] = []
+        for sc, st, kind, snippet in scored_windows:
+            if len(picked) >= max_peaks:
+                break
+            if all(abs(st - p['time']) >= 28.0 for p in picked):
+                picked.append({'time': round(st, 1), 'score': round(sc, 1), 'kind': kind, 'snippet': snippet})
+
+        picked.sort(key=lambda x: x['time'])
+        if picked:
+            print(f"[AISelector Reaction Sensor] Detected {len(picked)} scream/laugh/outburst viral hotspots across full transcript.")
+        return picked
+
+    def _build_candidate_contact_sheets(self, video_path: Optional[str], candidates: List[Dict[str, Any]], max_candidates: int = 10, stream_url: Optional[str] = None) -> List[bytes]:
+        """
+        Visual Viral Inspector (Works on BOTH local files AND Smart-Slicing YouTube stream URLs!):
+        For each candidate clip, samples 4 frames (start+1.5s, 35%, 68%, end-1.5s),
+        stitches them into a crisp 480x270 2x2 contact sheet labeled with 'CANDIDATE #i',
+        so Pass 2 Gemini can visually reject boring menus, chat-reading, or static NPC cutscenes.
+        """
+        if not candidates:
+            return []
+        has_local = bool(video_path and os.path.exists(str(video_path)))
+        has_remote = bool(not has_local and stream_url and str(stream_url).startswith("http"))
+        if not has_local and not has_remote:
+            return []
+
         import cv2
         import numpy as np
 
         sheets: List[bytes] = []
-        cap = cv2.VideoCapture(str(video_path))
-        if not cap.isOpened():
-            return []
+        if has_local:
+            cap = cv2.VideoCapture(str(video_path))
+            if not cap.isOpened():
+                return []
+            try:
+                fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+                for idx, c in enumerate(candidates[:max_candidates]):
+                    st = float(c.get('start', 0.0))
+                    et = float(c.get('end', st + 30.0))
+                    dur = max(4.0, et - st)
+                    pts = [
+                        st + min(1.5, dur * 0.10),
+                        st + dur * 0.35,
+                        st + dur * 0.68,
+                        max(st + 1.0, et - min(1.5, dur * 0.10)),
+                    ]
+                    tiles = []
+                    for t in pts:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, int(max(0.0, t) * fps))
+                        ret, fr = cap.read()
+                        if ret and fr is not None:
+                            tiles.append(cv2.resize(fr, (240, 135), interpolation=cv2.INTER_AREA))
+                        else:
+                            tiles.append(np.zeros((135, 240, 3), dtype=np.uint8))
+
+                    grid = np.vstack([np.hstack([tiles[0], tiles[1]]), np.hstack([tiles[2], tiles[3]])])
+                    cv2.rectangle(grid, (0, 0), (480, 22), (0, 0, 0), -1)
+                    lbl = f"CANDIDATE #{idx} ({int(st//3600):02d}:{int((st%3600)//60):02d}:{int(st%60):02d}-{int(et//3600):02d}:{int((et%3600)//60):02d}:{int(et%60):02d})"
+                    cv2.putText(grid, lbl, (8, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (80, 255, 160), 1, cv2.LINE_AA)
+                    ok, buf = cv2.imencode('.jpg', grid, [cv2.IMWRITE_JPEG_QUALITY, 72])
+                    if ok:
+                        sheets.append(buf.tobytes())
+            except Exception as cs_err:
+                print(f"[AISelector Visual Inspector] Local contact sheet notice: {cs_err}")
+            finally:
+                cap.release()
+            return sheets
+
+        # Remote Smart-Slicing path: grab 2 fast keyframes per candidate (25% and 70%) in parallel via ffmpeg -ss <t> -i <stream_url>
         try:
-            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-            for idx, c in enumerate(candidates[:max_candidates]):
+            import subprocess
+            import concurrent.futures
+            import imageio_ffmpeg
+
+            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+
+            def _grab_remote_sheet(idx_and_cand):
+                idx, c = idx_and_cand
                 st = float(c.get('start', 0.0))
                 et = float(c.get('end', st + 30.0))
                 dur = max(4.0, et - st)
-                pts = [
-                    st + min(1.5, dur * 0.10),
-                    st + dur * 0.35,
-                    st + dur * 0.68,
-                    max(st + 1.0, et - min(1.5, dur * 0.10)),
-                ]
+                pts = [st + dur * 0.25, st + dur * 0.72]
                 tiles = []
                 for t in pts:
-                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(max(0.0, t) * fps))
-                    ret, fr = cap.read()
-                    if ret and fr is not None:
-                        tiles.append(cv2.resize(fr, (240, 135), interpolation=cv2.INTER_AREA))
-                    else:
-                        tiles.append(np.zeros((135, 240, 3), dtype=np.uint8))
+                    cmd = [
+                        ffmpeg_exe, "-v", "error",
+                        "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                        "-ss", f"{max(0.0, t):.2f}",
+                        "-i", str(stream_url), "-frames:v", "1",
+                        "-vf", "scale=240:135", "-f", "image2pipe", "-vcodec", "mjpeg", "-"
+                    ]
+                    try:
+                        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8)
+                        if p.returncode == 0 and p.stdout:
+                            arr = np.frombuffer(p.stdout, dtype=np.uint8)
+                            fr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                            if fr is not None:
+                                tiles.append(cv2.resize(fr, (240, 135), interpolation=cv2.INTER_AREA))
+                                continue
+                    except Exception:
+                        pass
+                    tiles.append(np.zeros((135, 240, 3), dtype=np.uint8))
 
-                top_row = np.hstack([tiles[0], tiles[1]])
-                bot_row = np.hstack([tiles[2], tiles[3]])
-                grid = np.vstack([top_row, bot_row])
-                # Stamp candidate header banner so Gemini maps each visual sheet to the exact candidate_id
-                cv2.rectangle(grid, (0, 0), (480, 22), (0, 0, 0), -1)
-                lbl = f"CANDIDATE #{idx} ({int(st//60):02d}:{int(st%60):02d}-{int(et//60):02d}:{int(et%60):02d})"
-                cv2.putText(grid, lbl, (8, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (80, 255, 160), 1, cv2.LINE_AA)
-                ok, buf = cv2.imencode('.jpg', grid, [cv2.IMWRITE_JPEG_QUALITY, 72])
-                if ok:
-                    sheets.append(buf.tobytes())
-        except Exception as cs_err:
-            print(f"[AISelector Visual Inspector] Contact sheet notice: {cs_err}")
-        finally:
-            cap.release()
+                if all(np.max(tl) == 0 for tl in tiles):
+                    return idx, None
+                strip = np.hstack([tiles[0], tiles[1]])
+                cv2.rectangle(strip, (0, 0), (480, 22), (0, 0, 0), -1)
+                lbl = f"CANDIDATE #{idx} ({int(st//3600):02d}:{int((st%3600)//60):02d}:{int(st%60):02d})"
+                cv2.putText(strip, lbl, (8, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (80, 255, 160), 1, cv2.LINE_AA)
+                ok, buf = cv2.imencode('.jpg', strip, [cv2.IMWRITE_JPEG_QUALITY, 72])
+                return idx, (buf.tobytes() if ok else None)
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+                results = list(pool.map(_grab_remote_sheet, list(enumerate(candidates[:min(max_candidates, 8)]))))
+            results.sort(key=lambda x: x[0])
+            sheets = [b for _, b in results if b is not None]
+            if sheets:
+                print(f"[AISelector Visual Inspector] Grabbed {len(sheets)} live remote candidate frame strips for multimodal inspection!")
+        except Exception as rcs_err:
+            print(f"[AISelector Visual Inspector] Remote frame inspection notice: {rcs_err}")
         return sheets
 
     def _call_openai_compatible(self, base_url: str, model: str, prompt: str, image_frames: list = None, api_key_override: str = None) -> str:
@@ -1967,11 +2110,12 @@ class AISelector:
 
         return "\n".join(lines), grouped_sentences
 
-    def select_clips(self, segments, video_duration, n, target_duration, topic=None, video_path=None, heatmap=None, chapters=None, video_title="", excluded_ranges=None):
+    def select_clips(self, segments, video_duration, n, target_duration, topic=None, video_path=None, heatmap=None, chapters=None, video_title="", excluded_ranges=None, comment_peaks=None, stream_url=None):
         """
-        Selects the most viral clips from a transcript using frontier AI models 
+        Selects the most viral clips from a transcript using frontier AI models
         (Gemini, Groq, OpenAI, Claude, DeepSeek) fused with YouTube's 'Most Replayed'
-        crowd-retention heatmap, chapter boundaries, and intelligent NLP story scoring.
+        crowd-retention heatmap, top viewer-timestamped comments, transcript scream/laugh
+        reaction hotspots, acoustic peaks, and remote/local visual contact-sheet inspection.
         """
         clean_topic, topic_keywords = self.clean_topic_query(topic)
         if topic and clean_topic != topic:
@@ -1984,15 +2128,36 @@ class AISelector:
         if not transcript_with_timestamps:
             return self._heuristic_viral_selector(segments, video_duration, n, target_duration, topic=clean_topic, heatmap=heatmap, chapters=chapters, video_title=video_title, excluded_ranges=excluded_ranges)
         
-        topic_clause = f"Focus strictly on highlights involving '{clean_topic}'." if clean_topic else "Focus on the most jaw-dropping, emotionally vulnerable, funny, confessory, or high-stakes viral story peaks. NEVER select the video introduction, host welcome, or housekeeping."
+        topic_clause = (
+            f"Focus strictly on highlights involving '{clean_topic}'."
+            if clean_topic
+            else "NO TOPIC PROMPT GIVEN — YOUR #1 JOB IS TO DISCOVER WHAT MAKES THIS SPECIFIC VIDEO GO VIRAL (1M+ VIEWS)! Automatically identify the creator's style (gaming/horror streamer reactions, comedy roasts, shocking confessions, crazy fails, hilarious out-of-pocket quotes) and ONLY pick the absolute funniest, loudest, most chaotic, or most scroll-stopping moments. NEVER select intros, housekeeping, or boring game lore."
+        )
 
-        # Build YouTube Crowd-Retention Heatmap & Chapter guidance for the LLM
+        # Build Multi-Signal Viral Hotspot Guidance (Heatmap + Top Viewer Comments + Scream/Laugh Hotspots + Audio Energy Spikes)
         retention_context_lines = []
+        if comment_peaks and isinstance(comment_peaks, list):
+            cm_lines = [
+                f"{int(cp['time'])}s ({cp.get('likes', 0)} likes): \"{cp.get('note', '')[:110]}\""
+                for cp in comment_peaks[:14] if isinstance(cp, dict)
+            ]
+            if cm_lines:
+                retention_context_lines.append(
+                    "REAL AUDIENCE-VOTED VIRAL TIMESTAMPS FROM TOP YOUTUBE COMMENTS (GOLDMINE — viewers already timestamped the funniest/craziest moments! Start 6–12s BEFORE these timestamps for full setup + payoff!):\n  - "
+                    + "\n  - ".join(cm_lines)
+                )
         if heatmap and isinstance(heatmap, list):
             top_hm = sorted([p for p in heatmap if isinstance(p, dict) and float(p.get('start_time', 0)) >= 45.0], key=lambda x: float(x.get('value', 0)), reverse=True)[:12]
             if top_hm:
                 hm_strs = [f"{float(p['start_time']):.0f}s-{float(p['end_time']):.0f}s (Retention: {int(float(p['value'])*100)}%)" for p in top_hm]
                 retention_context_lines.append("YOUTUBE 'MOST REPLAYED' AUDIENCE RETENTION PEAKS (Prioritize stories around these timestamps): " + ", ".join(hm_strs))
+        reaction_peaks = self._extract_transcript_reaction_peaks(segments, video_duration, max_peaks=18)
+        if reaction_peaks:
+            rp_lines = [f"{int(p['time'])}s [{p['kind']}]: \"{p['snippet'][:95]}\"" for p in reaction_peaks]
+            retention_context_lines.append(
+                "DETECTED SCREAM / EXPLOSIVE LAUGH / VIRAL OUTBURST HOTSPOTS (PRIORITY TARGETS — start 6–12s BEFORE the scream/laugh so viewers get the full buildup + jumpscare/joke + hilarious reaction!):\n  - "
+                + "\n  - ".join(rp_lines)
+            )
         if chapters and isinstance(chapters, list):
             valid_chs = [f"{float(c.get('start_time',0)):.0f}s-{float(c.get('end_time',0)):.0f}s: '{c.get('title','')}'" for c in chapters if isinstance(c, dict) and not self._is_intro_or_banned_chapter(c.get('title', ''))]
             if valid_chs:
@@ -2035,7 +2200,13 @@ Video Duration: {video_duration:.0f} seconds ({video_duration/60:.1f} minutes)
 {retention_guidance}{excl_clause}
 
 YOUR MISSION:
-Read the ENTIRE transcript below and hand-pick the {ask_count} MOST GRIPPING, HILARIOUS, CHAOTIC, MOVING, OR MIND-SHIFTING standalone moments that will make a cold viewer stop scrolling in 2 seconds and watch to the end.
+First, diagnose WHAT MAKES THIS SPECIFIC VIDEO VIRAL for a cold TikTok / YouTube Shorts viewer who doesn't care about slow plot exposition!
+Then read the ENTIRE transcript + the Audience-Voted Comment Timestamps + Scream/Laugh Hotspots above, and hand-pick the {ask_count} MOST HILARIOUS, CHAOTIC, SHOCKING, OR JAW-DROPPING standalone moments!
+
+CRITICAL ANTI-BORING / ANTI-NPC-LORE RULE (READ THIS TWICE!!):
+- **STRICTLY BAN SCRIPTED IN-GAME NPC DIALOGUE & LORE READING:** In gaming/horror videos, NEVER pick clips where the streamer is mostly reading in-game notes, newspapers, stealth plans, mission briefings, or listening to slow NPC backstory cutscenes — EVEN IF the game script mentions dramatic words like "kidnapped", "murder", "drugs", "shotgun", "police", or "psych ward"! Cold Shorts viewers INSTANTLY swipe away from monotone in-game story exposition!
+- **ONLY PICK REAL CREATOR PERSONALITY & REACTION PEAKS:** Viewers watch gaming/streamer Shorts for **explosive jumpscare screams (`[screaming]`), uncontrollable laughter (`[laughter]`), wild out-of-pocket one-liners (e.g. *"I just crap myself"*), roasting chat or rude NPCs, hilarious panic/fails, or absurd comedy twists**!
+- **MANDATORY PEAK ANCHORING:** When Audience-Voted Top Comments, YouTube Most Replayed Peaks, or `[screaming]`/`[laughter]` Hotspots are listed above, build **at least 70% of your selections** directly around those proven peaks (starting 6–12 seconds BEFORE the scream/laugh/comment timestamp so the viewer gets the full setup + scare/joke + reaction!).
 
 WHAT MAKES A CLIP ACTUALLY VIRAL (DO NOT PICK BORING CLIPS):
 1. SCROLL-STOPPING HOOK + STARTING CONTEXT IN THE FIRST 3 SECONDS:
@@ -2097,6 +2268,7 @@ Return ONLY valid JSON:
                     clean_text = clean_text[4:].strip()
             if clean_text.endswith("```"):
                 clean_text = clean_text[:-3].strip()
+            clean_text = re.sub(r',\s*([}\]])', r'\1', clean_text)
             data = json.loads(clean_text)
             clips_list = data if isinstance(data, list) else (data.get('clips') or data.get('selections') or [])
 
@@ -2236,10 +2408,10 @@ Return ONLY valid JSON:
             if validated_clips and segments:
                 try:
                     critic_pool = validated_clips[:min(len(validated_clips), max(n + 5, min(14, n * 2)))]
-                    candidate_sheets = self._build_candidate_contact_sheets(video_path, critic_pool, max_candidates=10) if video_path else []
+                    candidate_sheets = self._build_candidate_contact_sheets(video_path, critic_pool, max_candidates=10, stream_url=stream_url)
                     visual_clause = (
-                        f"VISUAL INSPECTION ENABLED: {len(candidate_sheets)} labeled 2x2 contact sheets (CANDIDATE #0..#{len(candidate_sheets)-1}) are attached. "
-                        "LOOK at each candidate's actual frames! INSTANTLY REJECT candidates showing pre-game menus, desktop/chat-reading with no action, static NPC lore exposition, or empty walking hallways!\n"
+                        f"VISUAL INSPECTION ENABLED: {len(candidate_sheets)} labeled visual frame strips (CANDIDATE #0..#{len(candidate_sheets)-1}) are attached. "
+                        "LOOK at each candidate's actual frames! INSTANTLY REJECT candidates showing pre-game menus, desktop/chat-reading with no action, static dialogue text boxes / reading notes, or empty walking hallways!\n"
                         if candidate_sheets else ""
                     )
                     critic_blocks = []
@@ -2260,8 +2432,17 @@ Return ONLY valid JSON:
                             visible_cues = cue_lines[:60] + ["... [middle of story omitted for brevity] ..."] + cue_lines[-70:]
                         else:
                             visible_cues = cue_lines
+                        signal_tags = []
                         win_peaks = [f"{int(p['time'])}s ({p['intensity']}x)" for p in audio_peaks if w_lo <= p['time'] <= w_hi]
-                        peak_tag = f" | Audio Scream/Laugh Spikes: {', '.join(win_peaks)}" if win_peaks else ""
+                        if win_peaks:
+                            signal_tags.append("Audio Spikes: " + ", ".join(win_peaks))
+                        win_reacts = [f"{int(p['time'])}s {p['kind']}" for p in reaction_peaks if w_lo <= p['time'] <= w_hi]
+                        if win_reacts:
+                            signal_tags.append("Scream/Laugh Peaks: " + ", ".join(win_reacts))
+                        win_comms = [f"{int(cp['time'])}s ({cp.get('likes', 0)} likes: {cp.get('note', '')[:55]})" for cp in (comment_peaks or []) if isinstance(cp, dict) and w_lo <= float(cp.get('time', -1)) <= w_hi]
+                        if win_comms:
+                            signal_tags.append("AUDIENCE COMMENT HIT: " + "; ".join(win_comms[:2]))
+                        peak_tag = (" | " + " | ".join(signal_tags)) if signal_tags else ""
                         critic_blocks.append(
                             f"CANDIDATE #{idx_c} (Draft: {c_item['start']:.2f}s - {c_item['end']:.2f}s | Title: {c_item['title']}{peak_tag})\n"
                             + "\n".join(visible_cues)
@@ -2271,9 +2452,10 @@ Return ONLY valid JSON:
 Your job is to INSPECT every candidate like a human top-1% clipper and REJECT boring filler so ONLY genuinely funny, shocking, or scroll-stopping clips survive!
 {visual_clause}
 INSTANT DISQUALIFY -> set `"verdict": "REJECT"` and `retention_score <= 45` if a candidate is ANY of:
-- Pre-game intro, donation/chat-reading housekeeping, stream setup, or menu screens (e.g. reading random chat messages before the game even starts!).
-- Boring NPC exposition/dialogue, slow chores, quiet walking, or long dead silence (>5s).
-- Starts AFTER the jumpscare/scream/punchline already happened (check the Audio Scream/Laugh Spikes — if a spike is in the pre-context, pull `refined_start` 4–8s BEFORE the spike, otherwise REJECT!).
+- **SCRIPTED IN-GAME NPC DIALOGUE / LORE / NOTE READING:** The streamer is mostly reading in-game letters, newspapers, mission plans, stealth instructions, or listening to NPC backstory cutscenes (even if the game story mentions kidnapping, drugs, murder, or shotguns!). Zero real comedy/scare -> INSTANT REJECT!
+- Pre-game intro, donation/chat-reading housekeeping, stream setup, or menu screens.
+- Slow chores, quiet sneaking/walking, or long dead silence (>5s).
+- Starts AFTER the jumpscare/scream/punchline already happened (check the Scream/Laugh Peaks and Audio Spikes — if a spike is in the pre-context, pull `refined_start` 5–10s BEFORE the spike, otherwise REJECT!).
 - Weak/unfunny clip where a cold viewer scrolling TikTok would swipe away in 2 seconds.
 
 Most clips also fail for 4 editing errors you MUST fix on `"APPROVE"` clips:
@@ -2326,6 +2508,7 @@ Return ONLY valid JSON:
                             c_raw = c_raw[4:].strip()
                     if c_raw.endswith("```"):
                         c_raw = c_raw[:-3].strip()
+                    c_raw = re.sub(r',\s*([}\]])', r'\1', c_raw)
                     c_json = json.loads(c_raw)
                     ref_list = c_json if isinstance(c_json, list) else (c_json.get("refined") or c_json.get("clips") or [])
 

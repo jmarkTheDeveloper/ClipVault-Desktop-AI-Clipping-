@@ -1082,19 +1082,22 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
     const handleSeekAndPlay = (e: any) => {
       const detail = e.detail;
       if (detail && typeof detail.time === "number") {
-        commitSeek(detail.time);
+        const maxDur = duration > 0 ? duration : (mediaDuration && mediaDuration > 0 ? mediaDuration : 0);
+        const clampedTime = maxDur > 0 ? Math.max(0, Math.min(detail.time, Math.max(0, maxDur - 0.5))) : Math.max(0, detail.time);
+        commitSeek(clampedTime);
         if (detail.autoPlay) {
           setIsPlaying(true);
           const allVideos = containerRef.current?.querySelectorAll("video") || [];
           allVideos.forEach((vid) => {
+            if (vid.getAttribute("data-background") === "true") return;
             try {
-              vid.currentTime = detail.time;
+              vid.currentTime = clampedTime;
               vid.play().catch(() => {});
             } catch {}
           });
           if (audioRef.current) {
             try {
-              audioRef.current.currentTime = detail.time;
+              audioRef.current.currentTime = clampedTime;
               audioRef.current.play().catch(() => {});
             } catch {}
           }

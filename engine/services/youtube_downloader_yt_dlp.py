@@ -232,6 +232,108 @@ class YouTubeDownloader:
             print(f"    [YouTubeDownloader] get_video_info fallback notice: {e}")
             return {"title": "YouTube Video", "duration": 0.0}
 
+    _COMMENT_PEAKS_CACHE: Dict[str, List[Dict[str, Any]]] = {}
+
+    def get_viral_comment_timestamps(self, url: str, video_duration: float = 0.0, max_comments: int = 80) -> List[Dict[str, Any]]:
+        """
+        Crowdsourced Viral Moment Harvester:
+        Fetches top upvoted YouTube comments for the video (cached per video_id) and extracts
+        real viewer-timestamped funny/shocking/viral moments (e.g., '52:44 I was crying laughing').
+        """
+        video_id = self.get_video_id(url)
+        if not video_id:
+            return []
+        if video_id in self._COMMENT_PEAKS_CACHE:
+            return list(self._COMMENT_PEAKS_CACHE[video_id])
+
+        try:
+            opts = self._get_base_opts()
+            opts.update({
+                "skip_download": True,
+                "getcomments": True,
+                "socket_timeout": 12,
+                "retries": 2,
+                "extractor_retries": 2,
+                "extractor_args": {
+                    "youtube": {
+                        "max_comments": [str(max_comments), str(max_comments), "0", "0"],
+                        "comment_sort": ["top"],
+                    }
+                },
+            })
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                c_info = ydl.extract_info(url, download=False) or {}
+            comments = c_info.get("comments") or []
+            if not comments:
+                self._COMMENT_PEAKS_CACHE[video_id] = []
+                return []
+
+            ts_rx = re.compile(r'\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b')
+            max_sec = float(video_duration or c_info.get("duration") or 36000.0)
+            min_sec = 45.0 if max_sec >= 300.0 else 5.0
+            skip_song_rx = re.compile(r'\b(?:song\s+at|what\s+song|music\s+at|track\s+name|recorded\s+in\s+\d{4})\b', re.I)
+
+            extracted: List[Dict[str, Any]] = []
+            for cm in comments:
+                txt = str(cm.get("text") or "").strip()
+                if not txt or skip_song_rx.search(txt):
+                    continue
+                likes = int(cm.get("like_count") or 0)
+                matches = ts_rx.findall(txt)
+                if not matches:
+                    continue
+                for h_s, m_s, s_s in matches[:2]:
+                    h_i, m_i, s_i = int(h_s or 0), int(m_s), int(s_s)
+                    if m_i >= 60 or s_i >= 60:
+                        continue
+                    sec = h_i * 3600.0 + m_i * 60.0 + s_i
+                    if min_sec <= sec <= max(min_sec, max_sec - 10.0):
+                        clean_note = re.sub(r'\s+', ' ', txt)[:150]
+                        extracted.append({
+                            "time": sec,
+                            "likes": likes,
+                            "note": clean_note,
+                        })
+
+            # Sort by likes descending, deduplicate timestamps within 15s of a higher-liked comment
+            extracted.sort(key=lambda x: x["likes"], reverse=True)
+            deduped: List[Dict[str, Any]] = []
+            for item in extracted:
+                if all(abs(item["time"] - d["time"]) >= 15.0 for d in deduped):
+                    deduped.append(item)
+                if len(deduped) >= 18:
+                    break
+
+            self._COMMENT_PEAKS_CACHE[video_id] = deduped
+            if deduped:
+                print(f"    [YouTubeDownloader] Harvested {len(deduped)} real viewer-timestamped viral moments from top YouTube comments!")
+            return list(deduped)
+        except Exception as ce:
+            print(f"    [YouTubeDownloader] Top comment harvest notice: {ce}")
+            return []
+
+    @staticmethod
+    def pick_fast_preview_stream_url(info: Optional[Dict[str, Any]]) -> Optional[str]:
+        """Picks a lightweight direct HTTP video stream URL (360p-720p) for fast remote frame inspection without downloading the full video."""
+        if not isinstance(info, dict):
+            return None
+        fmts = info.get("formats") or []
+        direct = [
+            f for f in fmts
+            if f.get("url") and str(f.get("protocol", "")).startswith("http")
+            and ".m3u8" not in str(f.get("url", ""))
+            and f.get("vcodec") not in (None, "none")
+        ]
+        if not direct:
+            return None
+        # Prefer 360p/480p mp4 so ffmpeg -ss remote single-frame grabs take <0.4s each
+        direct.sort(key=lambda f: (
+            1 if f.get("ext") == "mp4" else 0,
+            1 if 240 <= (f.get("height") or 0) <= 480 else 0,
+            -(f.get("tbr") or 9999),
+        ), reverse=True)
+        return direct[0].get("url")
+
     def get_native_subtitles(self, url: str, language: str = "en") -> Optional[Tuple[List[Dict], str, List[Dict]]]:
         """
         Instantly fetches YouTube's native auto-generated timestamped captions (JSON3 format).

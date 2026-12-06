@@ -421,19 +421,28 @@ class VideoProcessor:
             if progress_callback: progress_callback("Selecting viral highlights with AI...", 40)
             valid_vid_path = str(video_path) if video_path and Path(video_path).exists() else None
 
-            # Extract YouTube 'Most Replayed' crowd-retention heatmap & topic chapters when available
+            # Extract YouTube 'Most Replayed' crowd-retention heatmap, topic chapters,
+            # top viewer-timestamped viral comments, and a fast preview stream URL for visual inspection!
             video_heatmap = None
             video_chapters = None
+            comment_peaks = []
+            preview_stream_url = None
             if not os.path.isfile(url):
                 try:
                     yt_info = info if 'info' in locals() and isinstance(info, dict) else self.downloader.get_video_info(url)
                     if isinstance(yt_info, dict):
                         video_heatmap = yt_info.get('heatmap')
                         video_chapters = yt_info.get('chapters')
+                        preview_stream_url = self.downloader.pick_fast_preview_stream_url(yt_info)
                         if video_heatmap:
                             print(f"    [VideoProcessor] Loaded YouTube 'Most Replayed' crowd-retention heatmap ({len(video_heatmap)} data points).")
                         if video_chapters:
                             print(f"    [VideoProcessor] Loaded YouTube topic chapters ({len(video_chapters)} chapters).")
+                except Exception:
+                    pass
+                try:
+                    if progress_callback: progress_callback("Scanning top audience comments for viral timestamps...", 35)
+                    comment_peaks = self.downloader.get_viral_comment_timestamps(url, video_duration=duration, max_comments=80)
                 except Exception:
                     pass
 
@@ -506,6 +515,8 @@ class VideoProcessor:
                 chapters=video_chapters,
                 video_title=title,
                 excluded_ranges=excluded_ranges,
+                comment_peaks=comment_peaks,
+                stream_url=preview_stream_url,
             )
 
         if not clip_specs:
