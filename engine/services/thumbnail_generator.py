@@ -150,59 +150,59 @@ class ThumbnailGenerator:
 
         try:
             total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        duration = total_frames / fps if fps > 0 else 10.0
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            duration = total_frames / fps if fps > 0 else 10.0
 
-        # Sample points distributed across duration, skipping first 0.8s and last 0.8s
-        start_t = min(1.0, duration * 0.05)
-        end_t = max(start_t + 1.0, duration - 1.0)
-        
-        # Adaptive sample density: ~1 sample every 0.7s, minimum 15, max 45
-        target_samples = min(45, max(15, int(duration / 0.7)))
-        sample_times = np.linspace(start_t, end_t, target_samples)
+            # Sample points distributed across duration, skipping first 0.8s and last 0.8s
+            start_t = min(1.0, duration * 0.05)
+            end_t = max(start_t + 1.0, duration - 1.0)
+            
+            # Adaptive sample density: ~1 sample every 0.7s, minimum 15, max 45
+            target_samples = min(45, max(15, int(duration / 0.7)))
+            sample_times = np.linspace(start_t, end_t, target_samples)
 
-        best_score = -9999.0
-        best_t = sample_times[0] if len(sample_times) > 0 else 1.0
+            best_score = -9999.0
+            best_t = sample_times[0] if len(sample_times) > 0 else 1.0
 
-        # Stage 1: Coarse candidate scan
-        for t in sample_times:
-            frame_idx = int(t * fps)
-            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-            ret, frame_bgr = cap.read()
-            if not ret or frame_bgr is None:
-                continue
+            # Stage 1: Coarse candidate scan
+            for t in sample_times:
+                frame_idx = int(t * fps)
+                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+                ret, frame_bgr = cap.read()
+                if not ret or frame_bgr is None:
+                    continue
 
-            frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-            h, w = frame_rgb.shape[:2]
+                frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+                h, w = frame_rgb.shape[:2]
 
-            score, _ = self._score_frame(frame_rgb, float(t), w, h)
-            if score > best_score:
-                best_score = score
-                best_t = float(t)
+                score, _ = self._score_frame(frame_rgb, float(t), w, h)
+                if score > best_score:
+                    best_score = score
+                    best_t = float(t)
 
-        # Stage 2: Refinement Micro-Burst Scan (+/- 180ms around the best candidate)
-        # Tests 5 high-frequency frames to avoid mid-blink eye closure or mouth syllable twitches
-        refine_offsets = [-0.18, -0.09, 0.0, 0.09, 0.18]
-        final_best_frame = None
-        final_best_face = None
-        final_highest_score = -9999.0
+            # Stage 2: Refinement Micro-Burst Scan (+/- 180ms around the best candidate)
+            # Tests 5 high-frequency frames to avoid mid-blink eye closure or mouth syllable twitches
+            refine_offsets = [-0.18, -0.09, 0.0, 0.09, 0.18]
+            final_best_frame = None
+            final_best_face = None
+            final_highest_score = -9999.0
 
-        for offset in refine_offsets:
-            cur_t = max(0.2, min(duration - 0.2, best_t + offset))
-            frame_idx = int(cur_t * fps)
-            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-            ret, frame_bgr = cap.read()
-            if not ret or frame_bgr is None:
-                continue
+            for offset in refine_offsets:
+                cur_t = max(0.2, min(duration - 0.2, best_t + offset))
+                frame_idx = int(cur_t * fps)
+                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+                ret, frame_bgr = cap.read()
+                if not ret or frame_bgr is None:
+                    continue
 
-            frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-            h, w = frame_rgb.shape[:2]
+                frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+                h, w = frame_rgb.shape[:2]
 
-            score, face_info = self._score_frame(frame_rgb, cur_t, w, h)
-            if score > final_highest_score or final_best_frame is None:
-                final_highest_score = score
-                final_best_frame = frame_rgb
-                final_best_face = face_info
+                score, face_info = self._score_frame(frame_rgb, cur_t, w, h)
+                if score > final_highest_score or final_best_frame is None:
+                    final_highest_score = score
+                    final_best_frame = frame_rgb
+                    final_best_face = face_info
         finally:
             cap.release()
 
