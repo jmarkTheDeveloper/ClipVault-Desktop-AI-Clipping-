@@ -101,19 +101,21 @@ const CroppedVideo: React.FC<{
   onLoadedMetadata?: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
   label?: string;
 }> = ({ src, youtubeId, crop, isMuted, isPlaying = false, syncTime, videoRef, mirrorFromRef, onTimeUpdate, onLoadedMetadata, label }) => {
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cropRef = useRef(crop);
   cropRef.current = crop;
 
-  // Single-decoder zero-desync mirror mode: paints exact cropped region from master <video> onto <canvas>
+  // Single-decoder zero-desync canvas renderer: paints exact cropped region onto <canvas> for BOTH Top and Bottom!
+  // Eliminates Electron 43 DirectComposition black-frame bug caused by >100% CSS-scaled <video> overlays.
   useEffect(() => {
-    if (!src || !mirrorFromRef) return;
+    if (!src) return;
     let rafId = 0;
     let running = true;
 
     const renderFrame = () => {
       if (!running) return;
-      const vid = mirrorFromRef.current;
+      const vid = mirrorFromRef ? mirrorFromRef.current : (videoRef?.current || localVideoRef.current);
       const cvs = canvasRef.current;
       if (vid && cvs && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0) {
         const rect = cvs.getBoundingClientRect();
@@ -145,17 +147,7 @@ const CroppedVideo: React.FC<{
       running = false;
       cancelAnimationFrame(rafId);
     };
-  }, [src, mirrorFromRef]);
-
-  const cropW = Math.max(20, crop.width || 140);
-  const cropH = Math.max(20, crop.height || 110);
-  const cropX = Math.max(0, crop.x || 0);
-  const cropY = Math.max(0, crop.y || 0);
-
-  const scaleW = (456 / cropW) * 100;
-  const scaleH = (256 / cropH) * 100;
-  const leftP = -(cropX / cropW) * 100;
-  const topP = -(cropY / cropH) * 100;
+  }, [src, mirrorFromRef, videoRef]);
 
   if (src && mirrorFromRef) {
     return (
@@ -169,7 +161,13 @@ const CroppedVideo: React.FC<{
     return (
       <div className="w-full h-full relative overflow-hidden bg-black flex items-center justify-center select-none">
         <video
-          ref={videoRef}
+          ref={(el) => {
+            localVideoRef.current = el;
+            if (videoRef && "current" in videoRef) {
+              (videoRef as React.MutableRefObject<HTMLVideoElement | null>).current = el;
+            }
+          }}
+          data-master-preview="true"
           src={src}
           autoPlay={false}
           preload="auto"
@@ -203,25 +201,22 @@ const CroppedVideo: React.FC<{
               }
             }, 700);
           }}
-          className="pointer-events-none"
-          style={{
-            position: "absolute",
-            width: `${scaleW}%`,
-            height: `${scaleH}%`,
-            maxWidth: "none",
-            maxHeight: "none",
-            left: `${leftP}%`,
-            top: `${topP}%`,
-            objectFit: "fill",
-            transform: "translateZ(0)",
-            willChange: "transform",
-          }}
+          className="absolute inset-0 w-full h-full object-fill pointer-events-none"
         />
+        <canvas ref={canvasRef} className="relative z-10 w-full h-full block pointer-events-none bg-black" />
       </div>
     );
   }
 
   if (youtubeId) {
+    const cropW = Math.max(20, crop.width || 140);
+    const cropH = Math.max(20, crop.height || 110);
+    const cropX = Math.max(0, crop.x || 0);
+    const cropY = Math.max(0, crop.y || 0);
+    const scaleW = (456 / cropW) * 100;
+    const scaleH = (256 / cropH) * 100;
+    const leftP = -(cropX / cropW) * 100;
+    const topP = -(cropY / cropH) * 100;
     return (
       <div className="w-full h-full relative overflow-hidden bg-black flex items-center justify-center select-none">
         <img
@@ -1202,10 +1197,10 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
     commitSeek(currentTime + deltaSeconds);
   };
 
-  // SINGLE MASTER CLOCK: Only fire timeupdate if not dragging, not seeking, and Crop Editor is closed
+  // SINGLE MASTER CLOCK: Always driven by PhonePreview's single master <video> (CropEditor mirrors it on <canvas>)
   const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     const v = e.currentTarget;
-    if (isDraggingRef.current || isSeekingRef.current || isCropEditorOpen || v.seeking) return;
+    if (isDraggingRef.current || isSeekingRef.current || v.seeking) return;
     if (isBuffering && !v.paused && v.readyState >= 2) {
       setIsBuffering(false);
     }

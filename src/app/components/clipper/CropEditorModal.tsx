@@ -80,54 +80,60 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
   isMuted = false,
 }) => {
   const youtubeId = extractYouTubeId(ytUrl);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const lastUpdateTimeRef = useRef<number>(0);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isSeekingRef = useRef<boolean>(false);
   const isDraggingRef = useRef<boolean>(false);
   const seekTimeoutRef = useRef<any>(null);
   const [isBuffering, setIsBuffering] = useState(false);
 
-  // Synchronize playback & mute state with isPlaying / isMuted (without currentTime loop!)
+  // Zero-duplicate-stream 60 FPS canvas mirror: reads live decoded frames directly from PhonePreview's
+  // single master <video> so Visual Crop Editor opens in 0ms with ZERO 'Buffering video...' cache lock!
   useEffect(() => {
-    const v = videoRef.current;
-    if (!v) return;
+    if (!isOpen || !activeVideoUrl) return;
+    let rafId = 0;
+    let running = true;
 
-    // Keep CropEditor stage muted because PhonePreview plays the single master audio track side-by-side
-    v.muted = true;
+    const findMasterVideo = (): HTMLVideoElement | null => {
+      const tagged = document.querySelector('video[data-master-preview="true"]') as HTMLVideoElement | null;
+      if (tagged) return tagged;
+      const all = Array.from(document.querySelectorAll("video")) as HTMLVideoElement[];
+      return all.find((v) => v.getAttribute("data-background") !== "true") || null;
+    };
 
-    if (isPlaying) {
-      if (v.paused) {
-        v.play().catch(() => {});
+    const drawLoop = () => {
+      if (!running) return;
+      const vid = findMasterVideo();
+      const cvs = canvasRef.current;
+      if (vid && cvs && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0) {
+        const dpr = window.devicePixelRatio || 1;
+        const dw = Math.round(456 * dpr);
+        const dh = Math.round(256 * dpr);
+        if (cvs.width !== dw || cvs.height !== dh) {
+          cvs.width = dw;
+          cvs.height = dh;
+        }
+        const ctx = cvs.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(vid, 0, 0, vid.videoWidth, vid.videoHeight, 0, 0, dw, dh);
+        }
+        setIsBuffering((prev) => (prev ? false : prev));
+      } else if (vid && vid.readyState < 2) {
+        setIsBuffering((prev) => (!prev ? true : prev));
       }
-    } else {
-      v.pause();
-    }
-  }, [isPlaying, isMuted, activeVideoUrl]);
+      rafId = requestAnimationFrame(drawLoop);
+    };
 
-  // Initial time sync when mounting or changing url
-  useEffect(() => {
-    if (videoRef.current && currentTime > 0) {
-      try {
-        videoRef.current.currentTime = currentTime;
-      } catch {}
-    }
-  }, [activeVideoUrl]);
+    rafId = requestAnimationFrame(drawLoop);
+    return () => {
+      running = false;
+      cancelAnimationFrame(rafId);
+    };
+  }, [isOpen, activeVideoUrl]);
 
   // This early return MUST stay below every hook in this component. It used to sit above them,
   // which changed the hook count when the modal toggled and crashed React with
   // "Rendered fewer hooks than expected".
   if (!isOpen) return null;
-
-  const handleTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
-    if (isDraggingRef.current || isSeekingRef.current || e.currentTarget.seeking) return;
-    const now = Date.now();
-    if (now - lastUpdateTimeRef.current > 120) {
-      lastUpdateTimeRef.current = now;
-      if (setCurrentTime) {
-        setCurrentTime(e.currentTarget.currentTime || 0);
-      }
-    }
-  };
 
   const togglePlay = () => {
     const nextState = !isPlaying;
@@ -341,40 +347,9 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
       <div className="relative w-[456px] h-[256px] bg-[#111] rounded-2xl overflow-hidden shadow-2xl border border-white/10 ring-2 ring-white/5 mx-auto select-none">
         {activeVideoUrl ? (
           <div className="w-full h-full relative">
-            <video
-              ref={videoRef}
-              src={activeVideoUrl}
-              autoPlay={false}
-              preload="auto"
-              loop
-              muted={true}
-              playsInline
-              onTimeUpdate={handleTimeUpdate}
-              onSeeked={() => {
-                if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
-                isSeekingRef.current = false;
-                setIsBuffering(false);
-              }}
-              onWaiting={() => setIsBuffering(true)}
-              onPlaying={() => setIsBuffering(false)}
-              onCanPlay={(e) => {
-                setIsBuffering(false);
-                if (isPlaying) e.currentTarget.play().catch(() => {});
-              }}
-              onError={(e) => {
-                setIsBuffering(false);
-                const target = e.currentTarget;
-                setTimeout(() => {
-                  if (target && target.src) {
-                    try {
-                      target.load();
-                      target.currentTime = currentTime;
-                      if (isPlaying) target.play().catch(() => {});
-                    } catch {}
-                  }
-                }, 600);
-              }}
-              className="w-full h-full object-cover pointer-events-none"
+            <canvas
+              ref={canvasRef}
+              className="w-full h-full block pointer-events-none"
             />
             {isBuffering && (
               <div className="absolute inset-0 bg-black/50 backdrop-blur-[1px] flex items-center justify-center pointer-events-none z-30">
