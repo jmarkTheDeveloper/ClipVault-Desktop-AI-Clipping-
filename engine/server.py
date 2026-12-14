@@ -1781,18 +1781,20 @@ def get_video_info(url: str, refresh: bool = False):
         if not test_url:
             return False
         try:
-            pr = _REMOTE_STREAM_SESSION.get(
-                test_url,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                    "Range": "bytes=0-64",
-                    "Connection": "keep-alive",
-                },
-                timeout=3.0,
-            )
-            ok = pr.status_code in (200, 206) and not pr.content.startswith(b"#EXTM3U")
-            pr.close()
-            return ok
+            hdr_base = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                "Connection": "keep-alive",
+            }
+            pr0 = _REMOTE_STREAM_SESSION.get(test_url, headers={**hdr_base, "Range": "bytes=0-64"}, timeout=3.0)
+            ok0 = pr0.status_code in (200, 206) and not pr0.content.startswith(b"#EXTM3U")
+            pr0.close()
+            if not ok0:
+                return False
+            # Also verify mid-stream byte-range seeking works (cookie-gated WEB URLs return 206 at byte 0 but 403 on seek!)
+            pr_seek = _REMOTE_STREAM_SESSION.get(test_url, headers={**hdr_base, "Range": "bytes=500000-500064"}, timeout=3.0)
+            ok_seek = pr_seek.status_code in (200, 206, 416)
+            pr_seek.close()
+            return ok_seek
         except Exception:
             return False
 
@@ -1803,34 +1805,36 @@ def get_video_info(url: str, refresh: bool = False):
         info = None if refresh else (YouTubeDownloader.get_cached_video_info(vid_id) if vid_id else None)
 
         def _extract_fresh_info():
-            # Fast path without spawning external Node.js process unless needed (~1.2s faster)
+            # CRITICAL: Try COOKIELESS extraction FIRST!
+            # Passing cookies.txt unconditionally on normal (non-age-restricted) videos causes YouTube to issue
+            # PO-token-less WEB URLs that return HTTP 206 at byte 0 but HTTP 403 on every seek!
+            # Only attach cookies.txt if cookieless extraction fails (e.g. age-restricted / sign-in required video).
             cookie_path = YouTubeDownloader.resolve_cookiefile()
-            fast_opts = {
+            base_extract_opts = {
                 'quiet': True,
                 'no_warnings': True,
                 'skip_download': True,
             }
-            if cookie_path:
-                fast_opts['cookiefile'] = cookie_path
+            if js_runtimes:
+                base_extract_opts['js_runtimes'] = js_runtimes
+
             fresh = None
+            cookieless_err = None
             try:
-                with yt_dlp.YoutubeDL(fast_opts) as ydl:
+                with yt_dlp.YoutubeDL(base_extract_opts) as ydl:
                     fresh = ydl.extract_info(clean_url, download=False)
-            except Exception:
+            except Exception as e1:
+                cookieless_err = e1
                 fresh = None
 
             has_direct = any(_is_direct_http_media(f) for f in ((fresh or {}).get("formats") or []))
-            if not has_direct and js_runtimes:
-                fallback_opts = {
-                    'quiet': True,
-                    'no_warnings': True,
-                    'skip_download': True,
-                    'js_runtimes': js_runtimes,
-                }
-                if cookie_path:
-                    fallback_opts['cookiefile'] = cookie_path
-                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+            if (not has_direct) and cookie_path:
+                cookie_opts = dict(base_extract_opts)
+                cookie_opts['cookiefile'] = cookie_path
+                with yt_dlp.YoutubeDL(cookie_opts) as ydl:
                     fresh = ydl.extract_info(clean_url, download=False)
+            elif (not has_direct) and cookieless_err is not None:
+                raise cookieless_err
 
             if vid_id and fresh:
                 YouTubeDownloader.cache_video_info(vid_id, fresh)

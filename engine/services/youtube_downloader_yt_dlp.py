@@ -214,22 +214,37 @@ class YouTubeDownloader:
         return opts
 
     def get_video_info(self, url: str) -> Dict[str, Any]:
-        """Fetches video metadata (title, duration, thumbnail) using cached info or multi-client fallback."""
+        """Fetches video metadata (title, duration, thumbnail) trying cookieless first for full byte-range seekability, falling back to cookies.txt only when required (age-restricted/sign-in)."""
         video_id = self.get_video_id(url)
         cached = self.get_cached_video_info(video_id) if video_id else None
         if cached:
             return cached
 
-        opts = self._get_base_opts()
-        opts['skip_download'] = True
+        opts_base = self._get_base_opts()
+        opts_base['skip_download'] = True
+        cookie_path = opts_base.pop('cookiefile', None)
+
+        # 1. Try cookieless first (avoids YouTube cookie-gated 403-on-seek URLs for normal videos)
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
+            with yt_dlp.YoutubeDL(opts_base) as ydl:
                 info = ydl.extract_info(url, download=False) or {}
                 if video_id and info:
                     self.cache_video_info(video_id, info)
                 return info
-        except Exception as e:
-            print(f"    [YouTubeDownloader] get_video_info fallback notice: {e}")
+        except Exception as e1:
+            if cookie_path:
+                try:
+                    opts_cookie = dict(opts_base)
+                    opts_cookie['cookiefile'] = cookie_path
+                    with yt_dlp.YoutubeDL(opts_cookie) as ydl:
+                        info = ydl.extract_info(url, download=False) or {}
+                        if video_id and info:
+                            self.cache_video_info(video_id, info)
+                        return info
+                except Exception as e2:
+                    print(f"    [YouTubeDownloader] get_video_info fallback notice: {e2}")
+            else:
+                print(f"    [YouTubeDownloader] get_video_info fallback notice: {e1}")
             return {"title": "YouTube Video", "duration": 0.0}
 
     _COMMENT_PEAKS_CACHE: Dict[str, List[Dict[str, Any]]] = {}

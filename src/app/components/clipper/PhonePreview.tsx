@@ -99,8 +99,9 @@ const CroppedVideo: React.FC<{
   mirrorFromRef?: React.RefObject<HTMLVideoElement | null>;
   onTimeUpdate?: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
   onLoadedMetadata?: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
+  onSeeked?: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
   label?: string;
-}> = ({ src, youtubeId, crop, isMuted, isPlaying = false, syncTime, videoRef, mirrorFromRef, onTimeUpdate, onLoadedMetadata, label }) => {
+}> = ({ src, youtubeId, crop, isMuted, isPlaying = false, syncTime, videoRef, mirrorFromRef, onTimeUpdate, onLoadedMetadata, onSeeked, label }) => {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cropRef = useRef(crop);
@@ -175,6 +176,7 @@ const CroppedVideo: React.FC<{
           muted={isMuted}
           playsInline
           onTimeUpdate={onTimeUpdate}
+          onSeeked={onSeeked}
           onLoadedMetadata={(e) => {
             if (typeof syncTime === "number" && syncTime > 0 && Math.abs(e.currentTarget.currentTime - syncTime) > 0.35) {
               try { e.currentTarget.currentTime = syncTime; } catch {}
@@ -1440,6 +1442,11 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                       muted={isMuted || Boolean(activeAudioUrl)}
                       playsInline
                       onTimeUpdate={handleTimeUpdate}
+                      onSeeked={() => {
+                        if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+                        isSeekingRef.current = false;
+                        setIsBuffering(false);
+                      }}
                       onLoadedMetadata={handleLoadedMetadata}
                       onLoadedData={() => setIsBuffering(false)}
                       onCanPlayThrough={() => setIsBuffering(false)}
@@ -1510,6 +1517,11 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                       isPlaying={isPlaying}
                       syncTime={currentTime}
                       onTimeUpdate={handleTimeUpdate}
+                      onSeeked={() => {
+                        if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+                        isSeekingRef.current = false;
+                        setIsBuffering(false);
+                      }}
                       onLoadedMetadata={handleLoadedMetadata}
                       label="Top Crop (Amber)"
                     />
@@ -1576,6 +1588,11 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                       muted={isMuted || Boolean(activeAudioUrl)}
                       playsInline
                       onTimeUpdate={handleTimeUpdate}
+                      onSeeked={() => {
+                        if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+                        isSeekingRef.current = false;
+                        setIsBuffering(false);
+                      }}
                       onLoadedMetadata={handleLoadedMetadata}
                       onLoadedData={() => setIsBuffering(false)}
                       onCanPlayThrough={() => setIsBuffering(false)}
@@ -1638,6 +1655,11 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                       muted={isMuted || Boolean(activeAudioUrl)}
                       playsInline
                       onTimeUpdate={handleTimeUpdate}
+                      onSeeked={() => {
+                        if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+                        isSeekingRef.current = false;
+                        setIsBuffering(false);
+                      }}
                       onLoadedMetadata={handleLoadedMetadata}
                       onLoadedData={() => setIsBuffering(false)}
                       onCanPlayThrough={() => setIsBuffering(false)}
