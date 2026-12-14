@@ -1870,7 +1870,9 @@ def get_video_info(url: str, refresh: bool = False):
             # (never turns pitch-black if Windows GPU H.264 decode resets or multiple previews are open!).
             # Prefer 480p/360p WebM VP9 on long videos (>20m) so seeking is instant and frames ALWAYS render
             # (exported clips still download 1440p/4K source via YouTubeDownloader).
-            if vid_duration > 1200:
+            if vid_duration > 2700:
+                height_priority = {360: 100, 480: 95, 240: 85, 720: 80, 1080: 60, 1440: 40, 2160: 30}
+            elif vid_duration > 1200:
                 height_priority = {480: 100, 360: 95, 720: 85, 240: 70, 1080: 60, 1440: 40, 2160: 30}
             else:
                 height_priority = {480: 100, 720: 95, 360: 90, 1080: 80, 240: 60, 1440: 40, 2160: 30}
@@ -1922,24 +1924,28 @@ def get_video_info(url: str, refresh: bool = False):
 
             chosen_audio_url = None
             if not chosen_video_url and vid_candidates:
-                if not verify_urls:
-                    # Freshly extracted DASH URLs are immediately valid; skip redundant probe round-trips
+                # Always verify byte-0 + mid-stream seekability (prevents HTTP 403-on-seek freezes!)
+                cand_v_list = vid_candidates[:3]
+                cand_a_list = aud_candidates[:2]
+                with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+                    v_futs = [(cand, pool.submit(_probe_stream_ok, cand.get("url"))) for cand in cand_v_list]
+                    a_futs = [(cand, pool.submit(_probe_stream_ok, cand.get("url"))) for cand in cand_a_list]
+                    for cand, fut in v_futs:
+                        if fut.result():
+                            chosen_video_url = cand.get("url")
+                            chosen_has_audio = cand.get("acodec") not in (None, "none")
+                            break
+                    if not chosen_has_audio:
+                        for cand, fut in a_futs:
+                            if fut.result():
+                                chosen_audio_url = cand.get("url")
+                                break
+                # Graceful fallback if all probes timed out transiently
+                if not chosen_video_url and not verify_urls:
                     chosen_video_url = vid_candidates[0].get("url")
                     chosen_has_audio = vid_candidates[0].get("acodec") not in (None, "none")
                     if not chosen_has_audio and aud_candidates:
                         chosen_audio_url = aud_candidates[0].get("url")
-                else:
-                    # Cached info: verify top URLs haven't expired in parallel
-                    top_v = vid_candidates[0].get("url")
-                    top_a = aud_candidates[0].get("url") if aud_candidates else None
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                        fut_v = pool.submit(_probe_stream_ok, top_v) if top_v else None
-                        fut_a = pool.submit(_probe_stream_ok, top_a) if top_a else None
-                        if fut_v and fut_v.result():
-                            chosen_video_url = top_v
-                            chosen_has_audio = vid_candidates[0].get("acodec") not in (None, "none")
-                        if fut_a and fut_a.result():
-                            chosen_audio_url = top_a
 
             return chosen_video_url, chosen_audio_url
 

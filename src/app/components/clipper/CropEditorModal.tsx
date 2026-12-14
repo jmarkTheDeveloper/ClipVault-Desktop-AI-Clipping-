@@ -81,9 +81,8 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
 }) => {
   const youtubeId = extractYouTubeId(ytUrl);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const isSeekingRef = useRef<boolean>(false);
   const isDraggingRef = useRef<boolean>(false);
-  const seekTimeoutRef = useRef<any>(null);
+  const [dragTime, setDragTime] = useState<number | null>(null);
   const [isBuffering, setIsBuffering] = useState(false);
 
   // Zero-duplicate-stream 60 FPS canvas mirror: reads live decoded frames directly from PhonePreview's
@@ -157,27 +156,13 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
   };
 
   const commitSeek = (seconds: number) => {
-    isSeekingRef.current = true;
-    if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
-
     const maxDur = mediaDuration > 0 ? mediaDuration : 3600;
     const target = Math.max(0, Math.min(seconds, maxDur));
 
-    const allMedia = document.querySelectorAll("video, audio") as NodeListOf<HTMLMediaElement>;
-    allMedia.forEach((m) => {
-      if (m.getAttribute("data-background") === "true") return;
-      try {
-        m.currentTime = target;
-      } catch {}
-    });
-
-    if (setCurrentTime) {
-      setCurrentTime(target);
-    }
-
-    seekTimeoutRef.current = setTimeout(() => {
-      isSeekingRef.current = false;
-    }, 4000);
+    // Delegate seeking to PhonePreview's single master commitSeek so isSeekingRef stays synchronized
+    window.dispatchEvent(new CustomEvent("clipvault-seek-and-play", {
+      detail: { time: target, autoPlay: isPlaying }
+    }));
   };
 
   const seekTo = (seconds: number) => {
@@ -431,7 +416,7 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
       <div className="w-[456px] mx-auto p-2.5 rounded-xl bg-[#121212] border border-white/10 space-y-2">
         <div className="flex items-center justify-between text-[11px] font-mono text-gray-300 font-bold">
           <span className="text-emerald-400 flex items-center gap-1">
-            <Clock className="w-3 h-3 text-emerald-400" /> {formatTime(currentTime)}
+            <Clock className="w-3 h-3 text-emerald-400" /> {formatTime(dragTime ?? currentTime)}
           </span>
           <span className="text-gray-400">
             {mediaDuration > 0 ? formatTime(mediaDuration) : "--:--"}
@@ -443,23 +428,29 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
           min="0"
           max={mediaDuration || 100}
           step="0.5"
-          value={currentTime}
+          value={dragTime ?? currentTime}
           onPointerDown={() => { isDraggingRef.current = true; }}
           onChange={(e) => {
             const val = parseFloat(e.target.value);
-            if (setCurrentTime) setCurrentTime(val);
-            if (!isDraggingRef.current) {
+            if (isDraggingRef.current) {
+              setDragTime(val);
+            } else {
+              setDragTime(null);
               commitSeek(val);
             }
           }}
           onPointerUp={(e) => {
+            const val = parseFloat(e.currentTarget.value);
             isDraggingRef.current = false;
-            commitSeek(parseFloat(e.currentTarget.value));
+            setDragTime(null);
+            commitSeek(val);
           }}
           onPointerCancel={() => {
             isDraggingRef.current = false;
+            setDragTime(null);
           }}
           onKeyUp={(e) => {
+            setDragTime(null);
             commitSeek(parseFloat(e.currentTarget.value));
           }}
           className="w-full accent-emerald-400 h-1.5 bg-black/60 rounded-lg cursor-pointer"

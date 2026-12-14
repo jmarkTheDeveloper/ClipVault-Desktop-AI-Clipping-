@@ -194,11 +194,24 @@ const CroppedVideo: React.FC<{
           }}
           onError={(e) => {
             const target = e.currentTarget;
+            const prevRetries = Number(target.dataset.errRetries || "0");
+            if (prevRetries >= 1) return;
+            target.dataset.errRetries = String(prevRetries + 1);
+            const resumeAt = target.currentTime > 1 ? target.currentTime : (syncTime || 0);
             setTimeout(() => {
               if (target && target.src) {
                 try {
                   target.load();
-                  if (isPlaying) target.play().catch(() => {});
+                  if (resumeAt > 0.5) {
+                    const restoreOnce = () => {
+                      try { target.currentTime = resumeAt; } catch {}
+                      if (isPlaying) target.play().catch(() => {});
+                      target.removeEventListener("loadedmetadata", restoreOnce);
+                    };
+                    target.addEventListener("loadedmetadata", restoreOnce);
+                  } else if (isPlaying) {
+                    target.play().catch(() => {});
+                  }
                 } catch {}
               }
             }, 700);
@@ -948,6 +961,7 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
 
   const isSeekingRef = useRef<boolean>(false);
   const isDraggingRef = useRef<boolean>(false);
+  const [dragTime, setDragTime] = useState<number | null>(null);
   const seekTimeoutRef = useRef<any>(null);
 
   // Spacebar keyboard play/pause toggle when not inside an input
@@ -993,19 +1007,6 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
       }
     }
   }, [isPlaying]);
-
-  // When Visual Crop Editor is open, only correct large (>1.5s) drift between CropEditor and PhonePreview
-  // without fighting active seeks or drags
-  useEffect(() => {
-    if (!isCropEditorOpen || isSeekingRef.current || isDraggingRef.current) return;
-    const vids = containerRef.current?.querySelectorAll("video") || [];
-    vids.forEach((v) => {
-      if (v.getAttribute("data-background") === "true") return;
-      if (v.readyState >= 1 && !v.seeking && Math.abs(v.currentTime - currentTime) > 1.5) {
-        try { v.currentTime = currentTime; } catch {}
-      }
-    });
-  }, [currentTime, isCropEditorOpen]);
 
   // Strictly pause all video and companion audio elements when processing or when processing finishes
   const prevProcessingRef = useRef(isProcessing);
@@ -1143,13 +1144,11 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
           allVideos.forEach((vid) => {
             if (vid.getAttribute("data-background") === "true") return;
             try {
-              vid.currentTime = clampedTime;
               vid.play().catch(() => {});
             } catch {}
           });
           if (audioRef.current) {
             try {
-              audioRef.current.currentTime = clampedTime;
               audioRef.current.play().catch(() => {});
             } catch {}
           }
@@ -1902,7 +1901,7 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
               {/* Timeline Scrubber & Timestamp Readout */}
               <div className="flex items-center justify-between text-[11px] font-mono text-gray-300 font-bold">
                 <span className="text-emerald-400 flex items-center gap-1">
-                  <Clock className="w-3 h-3 text-emerald-400" /> {formatTime(currentTime)}
+                  <Clock className="w-3 h-3 text-emerald-400" /> {formatTime(dragTime ?? currentTime)}
                 </span>
                 <span className="text-gray-400 font-mono">
                   {duration > 0 ? formatTime(duration) : (mediaDuration && mediaDuration > 0 ? formatTime(mediaDuration) : "--:--")}
@@ -1914,23 +1913,29 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                 min="0"
                 max={duration || mediaDuration || 100}
                 step="0.5"
-                value={currentTime}
+                value={dragTime ?? currentTime}
                 onPointerDown={() => { isDraggingRef.current = true; }}
                 onChange={(e) => {
                   const val = parseFloat(e.target.value);
-                  setCurrentTime(val);
-                  if (!isDraggingRef.current) {
+                  if (isDraggingRef.current) {
+                    setDragTime(val);
+                  } else {
+                    setDragTime(null);
                     commitSeek(val);
                   }
                 }}
                 onPointerUp={(e) => {
+                  const val = parseFloat(e.currentTarget.value);
                   isDraggingRef.current = false;
-                  commitSeek(parseFloat(e.currentTarget.value));
+                  setDragTime(null);
+                  commitSeek(val);
                 }}
                 onPointerCancel={() => {
                   isDraggingRef.current = false;
+                  setDragTime(null);
                 }}
                 onKeyUp={(e) => {
+                  setDragTime(null);
                   commitSeek(parseFloat(e.currentTarget.value));
                 }}
                 className="w-full accent-emerald-400 h-1.5 bg-black/60 rounded-lg cursor-pointer"
