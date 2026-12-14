@@ -64,11 +64,8 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'local', privileges: { standard: true, secure: true, bypassCSP: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
 ]);
 
-// Enable GPU and hardware video decoding for smooth playback and lag-free UI
-app.commandLine.appendSwitch('disable-http-cache');
-app.commandLine.appendSwitch('enable-accelerated-video-decode');
+// Keep Chromium's built-in GPU blocklist intact so Intel/Windows GPUs never crash hardware video decoders into black frames
 app.commandLine.appendSwitch('enable-gpu-rasterization');
-app.commandLine.appendSwitch('ignore-gpu-blocklist');
 
 let mainWindow;
 let pythonProcess;

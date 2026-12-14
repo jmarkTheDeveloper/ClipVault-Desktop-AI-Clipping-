@@ -1861,22 +1861,11 @@ def get_video_info(url: str, refresh: bool = False):
                 is_foreign = 1 if ((lang and not lang.startswith(("en", "und"))) or re.search(r"lang=(?!en)[a-z]{2}", u_dec)) else 0
                 return (is_not_dubbed, is_orig, is_en, -is_foreign, lang_pref)
 
-            # 1. Check progressive MP4 with both video + audio first (only if original/English audio, never dubbed!)
-            prog_candidates = [
-                f for f in direct_fmts
-                if f.get("vcodec") not in (None, "none") and f.get("acodec") not in (None, "none")
-                and _audio_lang_priority(f)[0] == 1 and _audio_lang_priority(f)[3] == 0
-            ]
-            prog_candidates.sort(key=lambda f: (_audio_lang_priority(f), 1 if f.get("ext") == "mp4" else 0, f.get("height") or 0), reverse=True)
-            for pf in prog_candidates[:1]:
-                if _probe_stream_ok(pf.get("url")):
-                    chosen_video_url = pf.get("url")
-                    chosen_has_audio = True
-                    break
-
-            # 2. Best direct HTTPS H.264 MP4 stream for the 360px PhonePreview viewport.
-            # Prefer 480p/360p on long podcasts (>20m) so moov+sidx index and fragments load 3x faster
-            # while looking crisp in the 360px phone card (exported clips still download 1440p/4K).
+            # 1. Best direct HTTPS preview stream for Electron's Chromium <video> viewport.
+            # CRITICAL: Standard prebuilt Electron has built-in hardware+software libvpx decoding for WebM VP9
+            # (never turns pitch-black if Windows GPU H.264 decode resets or multiple previews are open!).
+            # Prefer 480p/360p WebM VP9 on long videos (>20m) so seeking is instant and frames ALWAYS render
+            # (exported clips still download 1440p/4K source via YouTubeDownloader).
             if vid_duration > 1200:
                 height_priority = {480: 100, 360: 95, 720: 85, 240: 70, 1080: 60, 1440: 40, 2160: 30}
             else:
@@ -1885,15 +1874,26 @@ def get_video_info(url: str, refresh: bool = False):
             vid_candidates = [
                 f for f in direct_fmts
                 if f.get("vcodec") not in (None, "none")
-                and not str(f.get("vcodec", "")).startswith("av01")  # Prefer H.264/VP9 for universal hardware decode
+                and not str(f.get("vcodec", "")).startswith("av01")  # Avoid AV1 slow/unsupported decode
             ]
             if not vid_candidates:
                 vid_candidates = [f for f in direct_fmts if f.get("vcodec") not in (None, "none")]
 
+            def _preview_codec_rank(f: dict) -> int:
+                vc = str(f.get("vcodec", "")).lower()
+                ext = str(f.get("ext", "")).lower()
+                # Prefer VP9 WebM (100% native built-in Electron decode with software fallback -> zero black screen!)
+                if ("vp9" in vc or "vp09" in vc) and ext == "webm":
+                    return 3
+                if "vp9" in vc or "vp09" in vc or "vp8" in vc:
+                    return 2
+                if vc.startswith("avc1") and ext == "mp4":
+                    return 1
+                return 0
+
             vid_candidates.sort(
                 key=lambda f: (
-                    1 if str(f.get("vcodec", "")).startswith("avc1") else 0,
-                    1 if f.get("ext") == "mp4" else 0,
+                    _preview_codec_rank(f),
                     height_priority.get(f.get("height") or 0, 10),
                     -(f.get("tbr") or 0) if vid_duration > 1200 else (f.get("tbr") or 0),
                 ),
@@ -1907,6 +1907,7 @@ def get_video_info(url: str, refresh: bool = False):
             aud_candidates.sort(
                 key=lambda f: (
                     _audio_lang_priority(f),
+                    1 if (f.get("ext") == "webm" or "opus" in str(f.get("acodec", "")).lower()) else 0,
                     1 if f.get("ext") in ("m4a", "mp4") else 0,
                     0 if "-drc" in str(f.get("format_id", "")) else 1,
                     1 if 40 <= (f.get("abr") or f.get("tbr") or 0) <= 140 else 0,

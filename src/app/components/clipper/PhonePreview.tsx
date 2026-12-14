@@ -96,10 +96,57 @@ const CroppedVideo: React.FC<{
   isPlaying?: boolean;
   syncTime?: number;
   videoRef?: React.RefObject<HTMLVideoElement | null>;
+  mirrorFromRef?: React.RefObject<HTMLVideoElement | null>;
   onTimeUpdate?: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
   onLoadedMetadata?: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
   label?: string;
-}> = ({ src, youtubeId, crop, isMuted, isPlaying = false, syncTime, videoRef, onTimeUpdate, onLoadedMetadata, label }) => {
+}> = ({ src, youtubeId, crop, isMuted, isPlaying = false, syncTime, videoRef, mirrorFromRef, onTimeUpdate, onLoadedMetadata, label }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cropRef = useRef(crop);
+  cropRef.current = crop;
+
+  // Single-decoder zero-desync mirror mode: paints exact cropped region from master <video> onto <canvas>
+  useEffect(() => {
+    if (!src || !mirrorFromRef) return;
+    let rafId = 0;
+    let running = true;
+
+    const renderFrame = () => {
+      if (!running) return;
+      const vid = mirrorFromRef.current;
+      const cvs = canvasRef.current;
+      if (vid && cvs && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0) {
+        const rect = cvs.getBoundingClientRect();
+        const dw = Math.max(2, Math.round(rect.width * (window.devicePixelRatio || 1)));
+        const dh = Math.max(2, Math.round(rect.height * (window.devicePixelRatio || 1)));
+        if (cvs.width !== dw || cvs.height !== dh) {
+          cvs.width = dw;
+          cvs.height = dh;
+        }
+        const ctx = cvs.getContext("2d");
+        if (ctx) {
+          const c = cropRef.current;
+          const cw = Math.max(20, c.width || 140);
+          const ch = Math.max(20, c.height || 110);
+          const cx = Math.max(0, c.x || 0);
+          const cy = Math.max(0, c.y || 0);
+          const sx = (cx / 456) * vid.videoWidth;
+          const sy = (cy / 256) * vid.videoHeight;
+          const sw = Math.max(4, (cw / 456) * vid.videoWidth);
+          const sh = Math.max(4, (ch / 256) * vid.videoHeight);
+          ctx.drawImage(vid, sx, sy, sw, sh, 0, 0, dw, dh);
+        }
+      }
+      rafId = requestAnimationFrame(renderFrame);
+    };
+
+    rafId = requestAnimationFrame(renderFrame);
+    return () => {
+      running = false;
+      cancelAnimationFrame(rafId);
+    };
+  }, [src, mirrorFromRef]);
+
   const cropW = Math.max(20, crop.width || 140);
   const cropH = Math.max(20, crop.height || 110);
   const cropX = Math.max(0, crop.x || 0);
@@ -109,6 +156,14 @@ const CroppedVideo: React.FC<{
   const scaleH = (256 / cropH) * 100;
   const leftP = -(cropX / cropW) * 100;
   const topP = -(cropY / cropH) * 100;
+
+  if (src && mirrorFromRef) {
+    return (
+      <div className="w-full h-full relative overflow-hidden bg-black flex items-center justify-center select-none">
+        <canvas ref={canvasRef} className="w-full h-full block pointer-events-none" />
+      </div>
+    );
+  }
 
   if (src) {
     return (
@@ -1504,6 +1559,7 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                       isMuted={true}
                       isPlaying={isPlaying}
                       syncTime={currentTime}
+                      mirrorFromRef={videoRef}
                       label="Bottom Crop (Cyan)"
                     />
                   </div>
