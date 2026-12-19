@@ -893,25 +893,36 @@ class AISelector:
 
         new_end = min(video_duration, clean_segs[end_idx]['end'] + 0.25)
 
-        # 4. Natural Story Completion Ceiling (strictly respects user's target_duration without chopping mid-sentence!)
+        # 4. Natural Story Completion Ceiling (trim slow buildup from start FORWARD to preserve the punchline!)
         if target_duration and target_duration > 0:
             target_dur_float = float(target_duration)
             max_dur = target_dur_float + min(15.0, max(8.0, target_dur_float * 0.34))
             if (new_end - new_start) > max_dur:
-                cutoff_target = new_start + max(target_dur_float, max_dur - 4.0)
-                best_end_idx = None
-                min_diff = float('inf')
-                for idx in range(start_idx, end_idx + 1):
-                    seg_dur = clean_segs[idx]['end'] - new_start
-                    if seg_dur >= max(22.0, target_dur_float * 0.70) and seg_dur <= max_dur:
-                        txt = clean_segs[idx]['text'].strip()
-                        if txt.endswith(('.', '!', '?')):
-                            diff = abs(clean_segs[idx]['end'] - cutoff_target)
-                            if diff < min_diff:
-                                min_diff = diff
-                                best_end_idx = idx
-                if best_end_idx is not None:
-                    new_end = min(video_duration, clean_segs[best_end_idx]['end'] + 0.15)
+                best_start_idx = None
+                for idx in range(start_idx + 1, end_idx):
+                    seg_dur = new_end - clean_segs[idx]['start']
+                    if seg_dur <= max_dur and seg_dur >= max(14.0, target_dur_float * 0.65):
+                        prev_txt = clean_segs[idx - 1]['text'].strip()
+                        if prev_txt.endswith(('.', '!', '?')) or (clean_segs[idx]['start'] - clean_segs[idx - 1]['end']) >= 0.40:
+                            best_start_idx = idx
+                            break
+                if best_start_idx is not None:
+                    new_start = max(0.0, clean_segs[best_start_idx]['start'] - 0.12)
+                else:
+                    cutoff_target = new_start + max(target_dur_float, max_dur - 4.0)
+                    best_end_idx = None
+                    min_diff = float('inf')
+                    for idx in range(start_idx, end_idx + 1):
+                        seg_dur = clean_segs[idx]['end'] - new_start
+                        if seg_dur >= max(16.0, target_dur_float * 0.65) and seg_dur <= max_dur:
+                            txt = clean_segs[idx]['text'].strip()
+                            if txt.endswith(('.', '!', '?')):
+                                diff = abs(clean_segs[idx]['end'] - cutoff_target)
+                                if diff < min_diff:
+                                    min_diff = diff
+                                    best_end_idx = idx
+                    if best_end_idx is not None:
+                        new_end = min(video_duration, clean_segs[best_end_idx]['end'] + 0.15)
 
         return max(0.0, new_start), new_end
 
@@ -998,18 +1009,21 @@ class AISelector:
             if st_clean[0].islower():
                 return True
             w_toks = [re.sub(r"[^a-z0-9']", "", w.lower()) for w in st_clean.split() if re.sub(r"[^a-z0-9']", "", w.lower())]
-            if len(w_toks) < 5:
+            # Keep punchy 3-4 word streamer hooks ("Eat him! Eat him!", "Wait, who is that?") — only reject 1-2 word fragments
+            if len(w_toks) < 3:
                 return True
             first_stem = w_toks[0].split("'")[0]
             return (w_toks[0] in WEAK_OPENERS) or (first_stem in WEAK_OPENERS)
 
         if is_unpunctuated:
             # Auto-generated YouTube captions lack periods/question marks: use pause gaps (>= 0.30s) as clause boundaries,
-            # and keep stepping back up to 12s if the cue begins with a weak continuation/dangling word.
+            # and keep stepping back up to 10s without EVER crossing a >=2.0s dead-silence gap.
             best_pause_start = None
-            for back in range(0, min(10, start_idx + 1)):
+            for back in range(0, min(8, start_idx + 1)):
                 cand_i = start_idx - back
-                if (clean_segs[start_idx]['start'] - clean_segs[cand_i]['start']) > 12.0:
+                if (clean_segs[start_idx]['start'] - clean_segs[cand_i]['start']) > 10.0:
+                    break
+                if back > 0 and (clean_segs[cand_i + 1]['start'] - clean_segs[cand_i]['end']) >= 2.0:
                     break
                 gap_before = (clean_segs[cand_i]['start'] - clean_segs[cand_i - 1]['end']) if cand_i > 0 else 1.0
                 if gap_before >= 0.30:
@@ -1021,13 +1035,15 @@ class AISelector:
             if best_pause_start is not None:
                 start_idx = best_pause_start
         else:
-            # Punctuated captions: walk backward up to 22s to find a true sentence boundary that does NOT
-            # start with stage noise, lowercase, a <5-word fragment, or a dangling pronoun ('He's', 'This', 'And').
+            # Punctuated captions: walk backward up to 10s (NEVER across a >=2.0s dead-silence gap!) to find
+            # a clean sentence start, avoiding dragging dead air or dull pre-roll onto the opening hook.
             best_clean_start = None
             fallback_sent_start = None
-            for back in range(0, min(16, start_idx + 1)):
+            for back in range(0, min(10, start_idx + 1)):
                 cand_i = start_idx - back
-                if (clean_segs[start_idx]['start'] - clean_segs[cand_i]['start']) > 22.0:
+                if (clean_segs[start_idx]['start'] - clean_segs[cand_i]['start']) > 10.0:
+                    break
+                if back > 0 and (clean_segs[cand_i + 1]['start'] - clean_segs[cand_i]['end']) >= 2.0:
                     break
                 prev_ends = (cand_i == 0) or clean_segs[cand_i - 1]['text'].rstrip('"\' )]}').endswith(('.', '!', '?'))
                 gap_before = (clean_segs[cand_i]['start'] - clean_segs[cand_i - 1]['end']) if cand_i > 0 else 1.0
@@ -1107,20 +1123,41 @@ class AISelector:
                         end_idx = b_idx
                         break
 
-        # Guard: If LLM draft itself exceeded max_story_ceil, tighten end_idx backward to nearest complete sentence inside ceiling
+        # Guard: If LLM draft exceeded max_story_ceil, trim slow buildup from start_idx FORWARD first so the punchline at end_idx stays 100% intact!
         if (clean_segs[end_idx]['end'] - clean_segs[start_idx]['start']) > max_story_ceil:
-            trimmed_idx = None
-            for b_idx in range(end_idx, start_idx, -1):
-                seg_dur = clean_segs[b_idx]['end'] - clean_segs[start_idx]['start']
+            trimmed_start = None
+            fallback_start = None
+            min_keep_dur = max(14.0, (float(target_duration) * 0.65) if (target_duration and target_duration > 0) else 18.0)
+            for f_idx in range(start_idx + 1, end_idx):
+                seg_dur = clean_segs[end_idx]['end'] - clean_segs[f_idx]['start']
                 if seg_dur <= max_story_ceil:
-                    txt_b = clean_segs[b_idx]['text'].rstrip('"\' )]}')
-                    if txt_b.endswith(('.', '!')) or is_unpunctuated:
-                        trimmed_idx = b_idx
+                    if seg_dur < min_keep_dur:
                         break
-                    if trimmed_idx is None:
-                        trimmed_idx = b_idx
-            if trimmed_idx is not None and trimmed_idx > start_idx:
-                end_idx = trimmed_idx
+                    cur_txt = clean_segs[f_idx]['text'].strip()
+                    prev_txt = clean_segs[f_idx - 1]['text'].rstrip('"\' )]}')
+                    gap_before_f = clean_segs[f_idx]['start'] - clean_segs[f_idx - 1]['end']
+                    if fallback_start is None and cur_txt and not cur_txt[0].islower():
+                        fallback_start = f_idx
+                    if (prev_txt.endswith(('.', '!', '?')) or gap_before_f >= 0.40 or is_unpunctuated) and cur_txt and not cur_txt[0].islower():
+                        trimmed_start = f_idx
+                        break
+            if trimmed_start is not None:
+                start_idx = trimmed_start
+            elif fallback_start is not None:
+                start_idx = fallback_start
+            else:
+                trimmed_idx = None
+                for b_idx in range(end_idx, start_idx, -1):
+                    seg_dur = clean_segs[b_idx]['end'] - clean_segs[start_idx]['start']
+                    if seg_dur <= max_story_ceil:
+                        txt_b = clean_segs[b_idx]['text'].rstrip('"\' )]}')
+                        if txt_b.endswith(('.', '!')) or is_unpunctuated:
+                            trimmed_idx = b_idx
+                            break
+                        if trimmed_idx is None:
+                            trimmed_idx = b_idx
+                if trimmed_idx is not None and trimmed_idx > start_idx:
+                    end_idx = trimmed_idx
 
         new_start = max(0.0, clean_segs[start_idx]['start'] - 0.08)
         new_end = min(float(video_duration), clean_segs[end_idx]['end'] + 0.12)
@@ -2178,7 +2215,7 @@ class AISelector:
 
         if target_duration and target_duration > 0:
             t_dur = int(round(float(target_duration)))
-            min_dur_guide = max(14, int(round(t_dur * 0.72)))
+            min_dur_guide = max(14, int(round(t_dur * 0.58)))
             max_dur_guide = int(round(t_dur + min(15.0, max(8.0, t_dur * 0.34))))
             strict_dur_active = True
         else:
@@ -2225,7 +2262,8 @@ WHAT MAKES A CLIP ACTUALLY VIRAL (DO NOT PICK BORING CLIPS):
    - Strictly skip loading screens, settings menus, quiet travel, or donation-reading housekeeping.
    - **For Podcasts / Interviews / Vlogs:** Prioritize raw emotion, unbelievable stories, bold truths, confessions, or hilarious misunderstandings with an unmistakable climax/punchline.
    - If YouTube 'Most Replayed' Retention Peaks are listed above, prioritize those exact windows—audience replay spikes pinpoint the funniest, most chaotic, or most shocking moments in the stream.
-   - STRICTLY REJECT boring dead air, generic small talk, stream setup/mic checks, intros, and outros.
+   - STRICTLY REJECT boring dead air, generic small talk, stream setup/mic checks, intros, outros, and slow dictionary/chat-lookup setups where 15s+ of quiet reading leads into a 1-second scream.
+   - ZERO DEAD-AIR OPENINGS: Never start on a throwaway 2-word line followed by 3+ seconds of dead silence. The very first 3 seconds must have immediate comedic energy, tension, or dialogue momentum!
 4. NATURAL STORY ARC + STRICT DURATION CAP (NEVER EXCEED {max_dur_guide}s):
    - Every clip needs: **Hook/Inciting Setup -> Escalation/Story -> Climax/Punchline/Reaction**.
    - Target around **{t_dur}s**, strictly between **{min_dur_guide}s and {max_dur_guide}s** (HARD CAP: **{max_dur_guide}s**). Pick tight, self-contained funny/viral beats that fit naturally inside {min_dur_guide}s–{max_dur_guide}s — NEVER output a 60s–120s clip when the cap is {max_dur_guide}s!
@@ -2407,18 +2445,117 @@ Return ONLY valid JSON:
             # locks start/end to exact raw cues (-22s pre-context / +18s post-context).
             if validated_clips and segments:
                 try:
-                    critic_pool = validated_clips[:min(len(validated_clips), max(n + 5, min(14, n * 2)))]
-                    candidate_sheets = self._build_candidate_contact_sheets(video_path, critic_pool, max_candidates=10, stream_url=stream_url)
+                    # ── GOLDMINE INJECTION (Auto-Viral Mode) ──
+                    # Pass 1 reading a 1h+ transcript can suffer "lost in the middle" and skip the #1 audience-upvoted
+                    # timestamp (e.g. a 36-like comment at 31:23). Deterministically inject up to 4 uncovered top
+                    # comment peaks (or top scream/laugh clusters if comments are unavailable) directly into Pass 2!
+                    p2_raw_cues = [
+                        (
+                            float(s.get('start', 0.0)),
+                            float(s.get('end', float(s.get('start', 0.0)) + float(s.get('duration', 2.0)))),
+                            re.sub(r'>>+\s*', '', str(s.get('text', ''))).strip()
+                        )
+                        for s in segments if isinstance(s, dict) and str(s.get('text', '')).strip()
+                    ]
+                    injected_candidates = []
+                    if not clean_topic:
+                        def _is_covered(t_sec: float, pool_list) -> bool:
+                            for existing in pool_list:
+                                if (existing['start'] - 16.0) <= t_sec <= (existing['end'] + 16.0):
+                                    return True
+                            return False
+
+                        def _make_peak_draft(peak_t: float, draft_title: str, base_score: int, reason_str: str):
+                            pre_pad = min(13.0, max(7.0, float(t_dur) * 0.35))
+                            post_pad = min(18.0, max(10.0, float(t_dur) * 0.50))
+                            d_st = max(0.0, peak_t - pre_pad)
+                            d_et = min(float(video_duration), peak_t + post_pad)
+                            if self._overlaps_excluded(d_st, d_et, excluded_ranges):
+                                return None
+                            if p2_raw_cues:
+                                s_i = min(range(len(p2_raw_cues)), key=lambda i: abs(p2_raw_cues[i][0] - d_st))
+                                e_i = min(range(len(p2_raw_cues)), key=lambda i: abs(p2_raw_cues[i][1] - d_et))
+                                if e_i > s_i:
+                                    d_st = max(0.0, p2_raw_cues[s_i][0] - 0.06)
+                                    d_et = min(float(video_duration), p2_raw_cues[e_i][1] + 0.12)
+                            if d_et - d_st < 14.0:
+                                return None
+                            d_dur = round(d_et - d_st, 2)
+                            clip_segs = [s for s in segments if isinstance(s, dict) and d_st - 0.1 <= float(s.get('start', 0)) <= d_et + 0.1]
+                            clip_text = " ".join(s.get('text', '') for s in clip_segs).strip()
+                            clarity_score = self._compute_clip_clarity(clip_text, d_dur, is_question=False, ends_clean=True)
+                            clip_cat, niche_tags = self.classify_clip_category(draft_title, clip_text, video_title)
+                            return {
+                                'start': round(d_st, 2),
+                                'end': round(d_et, 2),
+                                'title': draft_title[:56],
+                                'hook_title': draft_title[:36],
+                                'category': clip_cat,
+                                'virality_score': base_score,
+                                'clarity_score': clarity_score,
+                                'sub_scores': normalize_sub_scores(None, base_score).to_dict(),
+                                'hook_type': 'Audience Highlight',
+                                'reason': reason_str,
+                                'duration': d_dur,
+                                'content_title': draft_title[:60],
+                                'content_description': f"{draft_title} - Must-watch {clip_cat} highlight! {niche_tags}",
+                                '_anchor_peak_time': float(peak_t),
+                            }
+
+                        sorted_cpeaks = sorted(
+                            [cp for cp in (comment_peaks or []) if isinstance(cp, dict) and float(cp.get('time', 0)) >= 45.0],
+                            key=lambda x: int(x.get('likes', 0)),
+                            reverse=True
+                        )
+                        for cp in sorted_cpeaks:
+                            if len(injected_candidates) >= 4:
+                                break
+                            cp_t = float(cp.get('time', 0.0))
+                            if _is_covered(cp_t, validated_clips) or _is_covered(cp_t, injected_candidates):
+                                continue
+                            cp_note = re.sub(r'\s+', ' ', str(cp.get('note', '') or '')).strip()
+                            draft_t = cp_note[:48] if len(cp_note) >= 8 else f"Audience Highlight at {int(cp_t//60)}:{int(cp_t%60):02d}"
+                            draft = _make_peak_draft(
+                                cp_t, draft_t, 92,
+                                f"Top viewer-upvoted moment ({cp.get('likes', 0)} likes): {cp_note[:90]}"
+                            )
+                            if draft:
+                                injected_candidates.append(draft)
+
+                        if len(injected_candidates) < 2 and reaction_peaks:
+                            for rp in reaction_peaks:
+                                if len(injected_candidates) >= 3:
+                                    break
+                                rp_t = float(rp.get('time', 0.0))
+                                if rp_t < 45.0 or _is_covered(rp_t, validated_clips) or _is_covered(rp_t, injected_candidates):
+                                    continue
+                                rp_snip = re.sub(r'\s+', ' ', str(rp.get('snippet', '') or '')).strip()
+                                draft_t = f"Viral {rp.get('kind', 'Reaction').title()} Moment"
+                                draft = _make_peak_draft(
+                                    rp_t, draft_t, 88,
+                                    f"High-energy {rp.get('kind', 'reaction')} hotspot: {rp_snip[:85]}"
+                                )
+                                if draft:
+                                    injected_candidates.append(draft)
+
+                        if injected_candidates:
+                            print(f"[AISelector] Injected {len(injected_candidates)} uncovered Audience/Reaction Goldmine candidate(s) into Pass 2 Inspector.")
+
+                    p1_slots = min(len(validated_clips), max(n + 2, 12 - len(injected_candidates)))
+                    critic_pool = (validated_clips[:p1_slots] + injected_candidates)[:14]
+                    candidate_sheets = self._build_candidate_contact_sheets(video_path, critic_pool, max_candidates=min(12, len(critic_pool)), stream_url=stream_url)
                     visual_clause = (
                         f"VISUAL INSPECTION ENABLED: {len(candidate_sheets)} labeled visual frame strips (CANDIDATE #0..#{len(candidate_sheets)-1}) are attached. "
                         "LOOK at each candidate's actual frames! INSTANTLY REJECT candidates showing pre-game menus, desktop/chat-reading with no action, static dialogue text boxes / reading notes, or empty walking hallways!\n"
                         if candidate_sheets else ""
                     )
                     critic_blocks = []
+                    candidate_comment_anchors = {}
                     for idx_c, c_item in enumerate(critic_pool):
                         w_lo = max(0.0, float(c_item['start']) - 22.0)
                         w_hi = min(float(video_duration), float(c_item['end']) + 18.0)
                         cue_lines = []
+                        prev_et = None
                         for s in segments:
                             if isinstance(s, dict):
                                 s_st = float(s.get('start', 0.0))
@@ -2426,7 +2563,10 @@ Return ONLY valid JSON:
                                 if s_st >= w_lo and s_st <= w_hi:
                                     s_tx = re.sub(r'>>+\s*', '', str(s.get('text', ''))).strip()
                                     if s_tx:
+                                        if prev_et is not None and (s_st - prev_et) >= 3.2:
+                                            cue_lines.append(f"  ... [{s_st - prev_et:.1f}s PAUSE / NO SPEECH] ...")
                                         cue_lines.append(f"[{s_st:.2f}s-{s_et:.2f}s] {s_tx}")
+                                        prev_et = s_et
                         # NEVER truncate the ending of long clips! If >140 cues, keep full opening+pre-context AND full ending+post-context.
                         if len(cue_lines) > 140:
                             visible_cues = cue_lines[:60] + ["... [middle of story omitted for brevity] ..."] + cue_lines[-70:]
@@ -2439,9 +2579,17 @@ Return ONLY valid JSON:
                         win_reacts = [f"{int(p['time'])}s {p['kind']}" for p in reaction_peaks if w_lo <= p['time'] <= w_hi]
                         if win_reacts:
                             signal_tags.append("Scream/Laugh Peaks: " + ", ".join(win_reacts))
-                        win_comms = [f"{int(cp['time'])}s ({cp.get('likes', 0)} likes: {cp.get('note', '')[:55]})" for cp in (comment_peaks or []) if isinstance(cp, dict) and w_lo <= float(cp.get('time', -1)) <= w_hi]
-                        if win_comms:
-                            signal_tags.append("AUDIENCE COMMENT HIT: " + "; ".join(win_comms[:2]))
+                        win_comm_objs = sorted(
+                            [cp for cp in (comment_peaks or []) if isinstance(cp, dict) and w_lo <= float(cp.get('time', -1)) <= w_hi],
+                            key=lambda x: int(x.get('likes', 0)),
+                            reverse=True
+                        )
+                        if win_comm_objs:
+                            candidate_comment_anchors[idx_c] = float(win_comm_objs[0]['time'])
+                            win_comms = [f"{int(cp['time'])}s ({cp.get('likes', 0)} likes: {cp.get('note', '')[:55]})" for cp in win_comm_objs[:2]]
+                            signal_tags.append("AUDIENCE COMMENT HIT: " + "; ".join(win_comms))
+                        elif c_item.get('_anchor_peak_time') is not None:
+                            candidate_comment_anchors[idx_c] = float(c_item['_anchor_peak_time'])
                         peak_tag = (" | " + " | ".join(signal_tags)) if signal_tags else ""
                         critic_blocks.append(
                             f"CANDIDATE #{idx_c} (Draft: {c_item['start']:.2f}s - {c_item['end']:.2f}s | Title: {c_item['title']}{peak_tag})\n"
@@ -2453,25 +2601,29 @@ Your job is to INSPECT every candidate like a human top-1% clipper and REJECT bo
 {visual_clause}
 INSTANT DISQUALIFY -> set `"verdict": "REJECT"` and `retention_score <= 45` if a candidate is ANY of:
 - **SCRIPTED IN-GAME NPC DIALOGUE / LORE / NOTE READING:** The streamer is mostly reading in-game letters, newspapers, mission plans, stealth instructions, or listening to NPC backstory cutscenes (even if the game story mentions kidnapping, drugs, murder, or shotguns!). Zero real comedy/scare -> INSTANT REJECT!
+- **DEAD-AIR OPENING OR LOW-PACING FILLER:** Look at `[... Xs PAUSE / NO SPEECH ...]` markers!
+  - **FIRST TRY TO TRIM, NOT REJECT:** If a genuinely funny/chaotic clip (especially one with an `AUDIENCE COMMENT HIT` or `[screaming]`/`[laughter]`) has a long pause BEFORE the funny part starts, **DO NOT REJECT IT** — simply move `refined_start` cleanly PAST the pause so it opens immediately on the action (even a tight {min_dur_guide}s–25s banger is 10x better than rejecting a hilarious moment!).
+  - **ONLY REJECT FOR DEAD AIR** when the *core moment itself* is dull low-energy filler (e.g., 12–25s of monotone dictionary/note/chat reading or slow wandering before a 1-second scream, OR scattered 1-word filler cues like `"Folks, I16." ... "Okay."` with no comedic payoff).
 - Pre-game intro, donation/chat-reading housekeeping, stream setup, or menu screens.
-- Slow chores, quiet sneaking/walking, or long dead silence (>5s).
-- Starts AFTER the jumpscare/scream/punchline already happened (check the Scream/Laugh Peaks and Audio Spikes — if a spike is in the pre-context, pull `refined_start` 5–10s BEFORE the spike, otherwise REJECT!).
-- Weak/unfunny clip where a cold viewer scrolling TikTok would swipe away in 2 seconds.
+- Slow chores, quiet sneaking/walking, or boring small talk.
+- Starts AFTER the jumpscare/scream/punchline already happened (check Scream/Laugh Peaks, Audio Spikes, and AUDIENCE COMMENT HIT — pull `refined_start` 5–12s BEFORE the peak, otherwise REJECT!).
+- Weak/unfunny clip where a cold viewer scrolling TikTok would swipe away in the first 3 seconds.
 
-Most clips also fail for 4 editing errors you MUST fix on `"APPROVE"` clips:
-(A) DEAD OPENING: Trim leftover tails ("Anyway, chat...", "You know what I mean?", "[laughter]").
-(B) MISSING COMEDY SETUP / HANGING CONTEXT: Expand backward into the 22s pre-context to include the trigger that explains WHY it's funny.
-(C) CUT-OFF PUNCHLINE OR MISSING REACTION: Expand forward into the 18s post-context so the laugh/callback lands cleanly on a COMPLETE sentence.
+Most clips also fail for 5 editing errors you MUST fix on `"APPROVE"` clips:
+(A) DEAD OPENING / THROWAWAY LINE: NEVER open on a dead-air 2-word cue followed by `[PAUSE / NO SPEECH]` (e.g., `"Folks, I16."` + 4s pause, `"Can you look that up?"` + 4s pause, `"Anyway, chat..."`). Move `refined_start` forward to the first energetic, scroll-stopping line right AFTER the pause!
+(B) MISSING COMEDY SETUP / HANGING CONTEXT: Expand backward into the 22s pre-context ONLY as far as needed (4–12s before the trigger) to include the exact setup explaining WHY it's funny — never drag a long `[PAUSE / NO SPEECH]` onto the front!
+(C) CUT-OFF PUNCHLINE OR MISSING AUDIENCE COMMENT PEAK: **CRITICAL RULE** — Whenever a candidate has an `AUDIENCE COMMENT HIT` at timestamp `T`, viewers ALREADY voted this one of the funniest moments in the entire video! Do NOT casually reject high-like `AUDIENCE COMMENT HIT` candidates just because the rough draft includes a pause before `T` — tighten `refined_start` cleanly AFTER any pre-pause (4–12s before `T`), and `refined_end` **MUST BE `>= T + 4.0s`** so the exact moment viewers upvoted NEVER gets chopped off early!
 (D) NEXT-EVENT BLEED: Trim backward before an unrelated new topic/jumpscare starts after a silence gap.
+(E) BORING TITLE / WEAK HOOK: Write a punchy, curiosity-driving title (4–8 words) that matches the ACTUAL funniest moment in the clip.
 
 Inspect EVERY single candidate below (return an entry for ALL {len(critic_pool)} candidates) with its exact raw caption cues (-22s pre / +18s post):
-1. Set `verdict`: `"APPROVE"` ONLY if a stranger would genuinely laugh, jump, or watch to the end; otherwise `"REJECT"`.
+1. Set `verdict`: `"APPROVE"` ONLY if a cold stranger would stop scrolling in the FIRST 3 SECONDS and genuinely laugh, jump, or watch to the end; otherwise `"REJECT"`.
 2. Pick `refined_start` and `refined_end` (EXACT cue timestamps):
    - **STRICT DURATION CAP**: Target **{t_dur}s**, strictly between **{min_dur_guide}s and {max_dur_guide}s** (HARD CAP: **{max_dur_guide}s** — NEVER exceed {max_dur_guide}s!).
-3. Assign an HONEST `retention_score` (0-99) — DO NOT inflate boring clips to 95+!
-   - `90-99`: True 1M-view banger (instant 2s hook + genuine laugh/shock + complete payoff).
-   - `75-89`: Solid, engaging clip worth posting.
-   - `15-55`: Boring/weak/housekeeping (`"REJECT"`).
+3. Assign an HONEST `retention_score` (0-99) — DO NOT inflate boring or dead-air clips to 90+!
+   - `92-99`: True 1M-view banger (instant zero-dead-air 3s hook + audience-proven comedy/chaos/scream + intact punchline).
+   - `78-91`: Solid, punchy, high-retention clip worth posting.
+   - `15-55`: Boring, dead-air, slow setup, or weak (`"REJECT"`).
 4. Polish `title` (4-8 punchy curiosity words) and `hook_title` (3-5 on-screen words).
 
 CANDIDATES WITH EXACT RAW CUES:
@@ -2512,15 +2664,8 @@ Return ONLY valid JSON:
                     c_json = json.loads(c_raw)
                     ref_list = c_json if isinstance(c_json, list) else (c_json.get("refined") or c_json.get("clips") or [])
 
-                    # Snap refined_start / refined_end to exact raw cue boundaries AND guard against mid-sentence cutoffs!
-                    raw_cues = [
-                        (
-                            float(s.get('start', 0.0)),
-                            float(s.get('end', float(s.get('start', 0.0)) + float(s.get('duration', 2.0)))),
-                            re.sub(r'>>+\s*', '', str(s.get('text', ''))).strip()
-                        )
-                        for s in segments if isinstance(s, dict) and str(s.get('text', '')).strip()
-                    ]
+                    # Snap refined_start / refined_end to exact raw cue boundaries AND guard against mid-sentence / punchline / dead-air cutoffs!
+                    raw_cues = p2_raw_cues
                     DANGLING_END_WORDS = {
                         'and', 'or', 'but', 'so', 'to', 'of', 'the', 'a', 'an', 'in', 'on', 'at',
                         'for', 'with', 'is', 'are', 'was', 'were', 'that', 'which', 'because',
@@ -2542,11 +2687,15 @@ Return ONLY valid JSON:
                                 continue
                             seen_cids.add(cid)
                             base = dict(critic_pool[cid])
+                            anchor_peak_t = candidate_comment_anchors.get(cid)
                             r_st = r_item.get("refined_start")
                             r_et = r_item.get("refined_end")
+                            dead_air_ratio = 0.0
+                            first_6s_dead = 0.0
+                            has_reaction_inside = False
                             if r_st is not None and r_et is not None:
                                 r_st_f, r_et_f = float(r_st), float(r_et)
-                                if r_et_f > r_st_f + 14.0 and r_et_f <= float(video_duration) + 1.0:
+                                if r_et_f > r_st_f + 12.0 and r_et_f <= float(video_duration) + 1.0:
                                     # Lock to exact nearest raw cue indices
                                     best_s_idx = min(range(len(raw_cues)), key=lambda i: abs(raw_cues[i][0] - r_st_f))
                                     best_e_idx = min(range(len(raw_cues)), key=lambda i: abs(raw_cues[i][1] - r_et_f))
@@ -2570,43 +2719,132 @@ Return ONLY valid JSON:
                                             end_words = [re.sub(r"[^a-z']", "", w.lower()) for w in end_tx.split() if re.sub(r"[^a-z']", "", w.lower())]
                                             last_w = end_words[-1] if end_words else ""
                                             ends_punct = end_tx.endswith(('.', '!', '?'))
-                                            # If no terminal punctuation AND speaker keeps talking immediately (or ends on a dangling word)
                                             if not ends_punct and (gap_next < 1.0 or last_w in DANGLING_END_WORDS):
                                                 if (raw_cues[best_e_idx + 1][1] - raw_cues[best_e_idx][1]) <= 4.5:
                                                     best_e_idx += 1
                                                     continue
                                             break
-
-                                    # Guard 3: Strictly enforce user's target_duration hard cap (cleanly at nearest complete sentence)
-                                    hard_cap_sec = float(max_dur_guide) + 2.0
-                                    if strict_dur_active and (raw_cues[best_e_idx][1] - raw_cues[best_s_idx][0]) > hard_cap_sec:
-                                        capped_idx = None
-                                        fallback_cap_idx = None
-                                        for b_i in range(best_e_idx, best_s_idx, -1):
-                                            cand_dur = raw_cues[b_i][1] - raw_cues[best_s_idx][0]
-                                            if cand_dur <= hard_cap_sec:
-                                                if fallback_cap_idx is None:
-                                                    fallback_cap_idx = b_i
-                                                b_tx = raw_cues[b_i][2].rstrip('"\' )]}')
-                                                b_words = [re.sub(r"[^a-z']", "", w.lower()) for w in b_tx.split() if re.sub(r"[^a-z']", "", w.lower())]
-                                                b_last = b_words[-1] if b_words else ""
-                                                gap_after_b = (raw_cues[b_i + 1][0] - raw_cues[b_i][1]) if b_i < len(raw_cues) - 1 else 1.0
-                                                if b_tx.endswith(('.', '!')) or (gap_after_b >= 0.35 and b_last not in DANGLING_END_WORDS):
-                                                    capped_idx = b_i
+                                    # If still ending on a dangling word (e.g., "...reading the") because speaker trailed off into a long pause,
+                                    # step backward 1-2 cues to land on the preceding complete sentence without cutting off an audience anchor!
+                                    if best_e_idx > best_s_idx + 2:
+                                        end_tx_chk = raw_cues[best_e_idx][2].rstrip('"\' )]}')
+                                        end_w_chk = [re.sub(r"[^a-z']", "", w.lower()) for w in end_tx_chk.split() if re.sub(r"[^a-z']", "", w.lower())]
+                                        if (not end_tx_chk.endswith(('.', '!', '?'))) and end_w_chk and end_w_chk[-1] in DANGLING_END_WORDS:
+                                            for back_e in range(best_e_idx - 1, max(best_s_idx + 1, best_e_idx - 3), -1):
+                                                if anchor_peak_t is not None and raw_cues[back_e][1] < (anchor_peak_t + 3.0):
                                                     break
-                                        if capped_idx is not None and (raw_cues[capped_idx][1] - raw_cues[best_s_idx][0]) >= max(12.0, float(min_dur_guide) * 0.7):
-                                            best_e_idx = capped_idx
-                                        elif fallback_cap_idx is not None and (raw_cues[fallback_cap_idx][1] - raw_cues[best_s_idx][0]) >= 12.0:
-                                            best_e_idx = fallback_cap_idx
+                                                if (raw_cues[back_e][1] - raw_cues[best_s_idx][0]) < 14.0:
+                                                    break
+                                                if raw_cues[back_e][2].rstrip('"\' )]}').endswith(('.', '!', '?')):
+                                                    best_e_idx = back_e
+                                                    break
 
+                                    # Guard 2b: Audience Comment Peak Lock — NEVER chop off a clip right BEFORE the upvoted timestamp!
+                                    if anchor_peak_t is not None:
+                                        if raw_cues[best_s_idx][0] <= anchor_peak_t <= (raw_cues[best_e_idx][1] + 10.0):
+                                            target_min_end = min(float(video_duration), anchor_peak_t + 4.0)
+                                            while best_e_idx < len(raw_cues) - 1 and raw_cues[best_e_idx][1] < target_min_end:
+                                                if (raw_cues[best_e_idx + 1][1] - anchor_peak_t) > 12.0:
+                                                    break
+                                                best_e_idx += 1
+                                            # Finish the sentence cleanly after the audience peak
+                                            for _ in range(2):
+                                                if best_e_idx < len(raw_cues) - 1:
+                                                    e_tx = raw_cues[best_e_idx][2].rstrip('"\' )]}')
+                                                    if not e_tx.endswith(('.', '!')) and (raw_cues[best_e_idx + 1][1] - anchor_peak_t) <= 12.0:
+                                                        best_e_idx += 1
+                                                    else:
+                                                        break
+
+                                    # Guard 3 (INVERTED): Enforce target_duration hard cap by trimming slow buildup from START forward first,
+                                    # keeping the ending punchline / audience payoff 100% intact!
+                                    hard_cap_sec = float(max_dur_guide) + 2.0
+                                    min_allowed_dur = max(14.0, float(min_dur_guide) * 0.72)
+                                    if strict_dur_active and (raw_cues[best_e_idx][1] - raw_cues[best_s_idx][0]) > hard_cap_sec:
+                                        capped_start_idx = None
+                                        fallback_start_idx = None
+                                        for f_i in range(best_s_idx + 1, best_e_idx):
+                                            # Never advance start past 5s before an audience comment anchor
+                                            if anchor_peak_t is not None and raw_cues[f_i][0] > (anchor_peak_t - 5.0):
+                                                break
+                                            cand_dur = raw_cues[best_e_idx][1] - raw_cues[f_i][0]
+                                            if cand_dur <= hard_cap_sec:
+                                                if cand_dur < min_allowed_dur:
+                                                    break
+                                                f_tx = raw_cues[f_i][2].strip()
+                                                prev_tx = raw_cues[f_i - 1][2].rstrip('"\' )]}')
+                                                gap_before_f = raw_cues[f_i][0] - raw_cues[f_i - 1][1]
+                                                if fallback_start_idx is None and f_tx and not f_tx[0].islower():
+                                                    fallback_start_idx = f_i
+                                                if (prev_tx.endswith(('.', '!', '?')) or gap_before_f >= 0.35) and f_tx and not f_tx[0].islower():
+                                                    capped_start_idx = f_i
+                                                    break
+                                        if capped_start_idx is not None:
+                                            best_s_idx = capped_start_idx
+                                        elif fallback_start_idx is not None:
+                                            best_s_idx = fallback_start_idx
+                                        else:
+                                            # Fallback: trim end backward only if trimming start couldn't satisfy the cap
+                                            capped_idx = None
+                                            fallback_cap_idx = None
+                                            for b_i in range(best_e_idx, best_s_idx, -1):
+                                                if anchor_peak_t is not None and raw_cues[b_i][1] < (anchor_peak_t + 2.5):
+                                                    break
+                                                cand_dur = raw_cues[b_i][1] - raw_cues[best_s_idx][0]
+                                                if cand_dur <= hard_cap_sec:
+                                                    if fallback_cap_idx is None:
+                                                        fallback_cap_idx = b_i
+                                                    b_tx = raw_cues[b_i][2].rstrip('"\' )]}')
+                                                    b_words = [re.sub(r"[^a-z']", "", w.lower()) for w in b_tx.split() if re.sub(r"[^a-z']", "", w.lower())]
+                                                    b_last = b_words[-1] if b_words else ""
+                                                    gap_after_b = (raw_cues[b_i + 1][0] - raw_cues[b_i][1]) if b_i < len(raw_cues) - 1 else 1.0
+                                                    if b_tx.endswith(('.', '!')) or (gap_after_b >= 0.35 and b_last not in DANGLING_END_WORDS):
+                                                        capped_idx = b_i
+                                                        break
+                                            if capped_idx is not None and (raw_cues[capped_idx][1] - raw_cues[best_s_idx][0]) >= max(12.0, float(min_dur_guide) * 0.7):
+                                                best_e_idx = capped_idx
+                                            elif fallback_cap_idx is not None and (raw_cues[fallback_cap_idx][1] - raw_cues[best_s_idx][0]) >= 12.0:
+                                                best_e_idx = fallback_cap_idx
+
+                                    # Guard 4: Trim throwaway dead-air openers (e.g., "Folks, I16." + 4.8s silence, "Can you look that up?" + 6.2s silence)
+                                    # and pure 1-2 word backchannel fillers ("Yeah.", "Okay.", "All right.")
+                                    BACKCHANNEL_OPENERS = {'yeah', 'yes', 'okay', 'ok', 'alright', 'all right', 'right', 'uh', 'um', 'hmm', 'mhm'}
+                                    for _ in range(3):
+                                        if best_s_idx < best_e_idx:
+                                            gap_after_open = raw_cues[best_s_idx + 1][0] - raw_cues[best_s_idx][1]
+                                            open_clean = re.sub(r'\[[^\]]+\]', '', raw_cues[best_s_idx][2]).strip()
+                                            open_norm = re.sub(r"[^a-z0-9\s']", "", open_clean.lower()).strip()
+                                            open_wc = len(open_clean.split())
+                                            next_dur = raw_cues[best_e_idx][1] - raw_cues[best_s_idx + 1][0]
+                                            is_pure_filler = (open_norm in BACKCHANNEL_OPENERS) or (not open_clean)
+                                            if next_dur >= min_allowed_dur and (is_pure_filler or (gap_after_open >= 2.4 and open_wc <= 5) or gap_after_open >= 3.8):
+                                                best_s_idx += 1
+                                                continue
+                                        break
+
+                                    # Measure actual dead-air ratio & opening dead air for pacing honesty
                                     best_s = raw_cues[best_s_idx][0]
                                     best_e = raw_cues[best_e_idx][1]
-                                    if best_e > best_s + 14.0:
+                                    c_span = max(1.0, best_e - best_s)
+                                    dead_air_sec = 0.0
+                                    first_6s_dead = 0.0
+                                    for k_i in range(best_s_idx, best_e_idx):
+                                        g_sec = raw_cues[k_i + 1][0] - raw_cues[k_i][1]
+                                        if g_sec >= 1.5:
+                                            dead_air_sec += g_sec
+                                            if raw_cues[k_i][1] < (best_s + 6.5):
+                                                first_6s_dead += min(g_sec, (best_s + 6.5) - raw_cues[k_i][1])
+                                    dead_air_ratio = dead_air_sec / c_span
+                                    seg_blob_low = " ".join(raw_cues[k_i][2].lower() for k_i in range(best_s_idx, best_e_idx + 1))
+                                    has_reaction_inside = any(tag in seg_blob_low for tag in ("[screaming]", "[laughter]", "[applause]", "[cheering]", "oh my god", "what the"))
+
+                                    if best_e > best_s + 12.0:
                                         base['start'] = round(max(0.0, best_s - 0.06), 2)
                                         base['end'] = round(min(float(video_duration), best_e + 0.12), 2)
                                         base['duration'] = round(base['end'] - base['start'], 2)
                             verdict = str(r_item.get("verdict", "APPROVE") or "APPROVE").strip().upper()
                             base['_verdict'] = verdict
+                            has_anchor_inside = (anchor_peak_t is not None and base['start'] <= anchor_peak_t <= base['end'])
                             if r_item.get("retention_score") is not None:
                                 hm_pk, _ = self._compute_heatmap_score(base['start'], base['end'], heatmap)
                                 raw_sc = int(r_item["retention_score"])
@@ -2614,7 +2852,19 @@ Return ONLY valid JSON:
                                     new_sc = max(15, min(45, raw_sc))
                                     print(f"[AISelector Inspector] REJECTED & DROPPED Candidate #{cid} ('{base.get('title', '')}', score={new_sc}): {str(r_item.get('reason', ''))[:100]}")
                                 else:
-                                    new_sc = max(50, min(99, raw_sc + int(hm_pk * 4)))
+                                    pacing_pen = 0
+                                    if dead_air_ratio > 0.44:
+                                        base_pen = 18 if dead_air_ratio > 0.52 else 12
+                                        if has_anchor_inside and has_reaction_inside:
+                                            base_pen = base_pen // 2
+                                        pacing_pen += base_pen
+                                    if first_6s_dead >= 3.0:
+                                        pacing_pen += 8
+                                    if pacing_pen > 0:
+                                        print(f"[AISelector Pacing] Candidate #{cid} ('{base.get('title', '')}') dead_air={int(dead_air_ratio*100)}% (first6s={first_6s_dead:.1f}s) -> -{pacing_pen}pts")
+                                    # Reward clips that actually land on a verified viewer-upvoted comment peak
+                                    anchor_bonus = 3 if has_anchor_inside else 0
+                                    new_sc = max(48, min(99, raw_sc + int(hm_pk * 4) + anchor_bonus - pacing_pen))
                                 base['virality_score'] = new_sc
                                 base['sub_scores'] = normalize_sub_scores(None, new_sc).to_dict()
                             elif verdict == "REJECT":
@@ -2636,6 +2886,12 @@ Return ONLY valid JSON:
                             ]
                             if approved_clips:
                                 approved_clips.sort(key=lambda x: x['virality_score'], reverse=True)
+                                # Final deduplication in case an injected goldmine overlapped a Pass 1 pick after boundary refinement
+                                dedup_approved = []
+                                for ac in approved_clips:
+                                    if not any(min(ac['end'], dc['end']) - max(ac['start'], dc['start']) > 6.0 for dc in dedup_approved):
+                                        dedup_approved.append(ac)
+                                approved_clips = dedup_approved
                                 dropped_cnt = len(refined_clips) - len(approved_clips)
                                 if dropped_cnt > 0:
                                     print(f"[AISelector Inspector] Kept {len(approved_clips)} APPROVED bangers; permanently dropped {dropped_cnt} rejected/boring clip(s).")
@@ -2660,6 +2916,7 @@ Return ONLY valid JSON:
             top_n = validated_clips[:n]
             for c_clean in top_n:
                 c_clean.pop('_verdict', None)
+                c_clean.pop('_anchor_peak_time', None)
             top_n.sort(key=lambda x: x.get('start', 0.0))
 
             print(f"[AISelector] Selected top {len(top_n)} complete narrative clips (ordered by video timeline):")
