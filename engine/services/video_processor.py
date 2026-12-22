@@ -427,6 +427,8 @@ class VideoProcessor:
             video_chapters = None
             comment_peaks = []
             preview_stream_url = None
+            storyboard_spec = None
+            hls_audio_url = None
             if not os.path.isfile(url):
                 try:
                     yt_info = info if 'info' in locals() and isinstance(info, dict) else self.downloader.get_video_info(url)
@@ -434,6 +436,8 @@ class VideoProcessor:
                         video_heatmap = yt_info.get('heatmap')
                         video_chapters = yt_info.get('chapters')
                         preview_stream_url = self.downloader.pick_fast_preview_stream_url(yt_info)
+                        storyboard_spec = self.downloader.pick_storyboard_spec(yt_info)
+                        hls_audio_url = self.downloader.pick_fast_hls_audio_url(yt_info)
                         if video_heatmap:
                             print(f"    [VideoProcessor] Loaded YouTube 'Most Replayed' crowd-retention heatmap ({len(video_heatmap)} data points).")
                         if video_chapters:
@@ -517,6 +521,8 @@ class VideoProcessor:
                 excluded_ranges=excluded_ranges,
                 comment_peaks=comment_peaks,
                 stream_url=preview_stream_url,
+                storyboard_spec=storyboard_spec,
+                hls_audio_url=hls_audio_url,
             )
 
         if not clip_specs:

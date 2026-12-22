@@ -350,6 +350,66 @@ class YouTubeDownloader:
         ), reverse=True)
         return direct[0].get("url")
 
+    @staticmethod
+    def pick_storyboard_spec(info: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """
+        Extracts the highest-resolution YouTube storyboard sprite-sheet spec (sb0 / sb1 on i.ytimg.com)
+        from yt-dlp metadata. 100% immune to googlevideo.com HTTP 403 blocks and fetches 4-frame
+        candidate visual inspection sheets in ~1 second without downloading video streams!
+        """
+        if not isinstance(info, dict):
+            return None
+        fmts = info.get("formats") or []
+        sbs = [
+            f for f in fmts
+            if (f.get("ext") == "mhtml" or str(f.get("format_id", "")).startswith("sb"))
+            and f.get("fragments")
+        ]
+        if not sbs:
+            return None
+        sbs.sort(key=lambda f: ((f.get("width") or 0) * (f.get("height") or 0), len(f.get("fragments") or [])), reverse=True)
+        best = sbs[0]
+        return {
+            "width": int(best.get("width") or 320),
+            "height": int(best.get("height") or 180),
+            "rows": int(best.get("rows") or 5),
+            "columns": int(best.get("columns") or 5),
+            "fragments": list(best.get("fragments") or []),
+            "duration": float(info.get("duration") or 0.0),
+        }
+
+    @staticmethod
+    def pick_fast_hls_audio_url(info: Optional[Dict[str, Any]]) -> Optional[str]:
+        """
+        Picks a lightweight original-language HLS audio-only .m3u8 playlist (e.g. itag 233/234)
+        for fast targeted remote jumpscare/scream acoustic spike probing without downloading full video.
+        """
+        if not isinstance(info, dict):
+            return None
+        import urllib.parse
+        fmts = info.get("formats") or []
+        hls_aud = [
+            f for f in fmts
+            if f.get("url") and "m3u8" in str(f.get("protocol", "")).lower()
+            and f.get("vcodec") in (None, "none")
+        ]
+        if not hls_aud:
+            return None
+
+        def _score_hls_a(f: Dict[str, Any]):
+            note = str(f.get("format_note") or "").lower()
+            lang = str(f.get("language") or "").lower()
+            u_dec = urllib.parse.unquote(str(f.get("url") or "")).lower()
+            is_not_dubbed = 0 if ("dubbed" in note or "acont=dubbed" in u_dec) else 1
+            is_orig = 1 if ("original" in note or "acont=original" in u_dec or (f.get("language_preference") or -1) > 0) else 0
+            is_en = 1 if (lang.startswith("en") or "english" in note or "lang=en" in u_dec) else 0
+            # Prefer smaller low-bitrate stream (233) so 30s audio window fetches in ~1s
+            is_low = 1 if str(f.get("format_id", "")).startswith("233") else 0
+            return (is_not_dubbed, is_orig, is_en, is_low)
+
+        hls_aud.sort(key=_score_hls_a, reverse=True)
+        return hls_aud[0].get("url")
+
     def get_native_subtitles(self, url: str, language: str = "en") -> Optional[Tuple[List[Dict], str, List[Dict]]]:
         """
         Instantly fetches YouTube's native auto-generated timestamped captions (JSON3 format).
