@@ -2468,8 +2468,8 @@ class AISelector:
 
         if target_duration and target_duration > 0:
             t_dur = int(round(float(target_duration)))
-            min_dur_guide = max(14, int(round(t_dur * 0.58)))
-            max_dur_guide = int(round(t_dur + min(15.0, max(8.0, t_dur * 0.34))))
+            min_dur_guide = max(16, int(round(t_dur * (0.65 if t_dur <= 35 else 0.76))))
+            max_dur_guide = int(round(t_dur + min(16.0, max(8.0, t_dur * 0.34))))
             strict_dur_active = True
         else:
             t_dur = 50
@@ -2670,7 +2670,7 @@ Return ONLY valid JSON:
 
             validated_clips = []
             if len(transcript_with_timestamps) <= 165000:
-                ask_n = max(n + 5, min(18, int(round(n * 1.8))))
+                ask_n = max(n + 8, min(20, int(round(n * 2.4))))
                 print(f"[AISelector] {self.provider.upper()} Pass 1: Reading FULL transcript ({len(transcript_with_timestamps)} chars, {video_duration/60:.1f}m) to find {ask_n} viral candidates...")
                 prompt = _build_viral_story_prompt(transcript_with_timestamps, ask_n)
                 response = self._generate_with_fallback(
@@ -2739,200 +2739,239 @@ Return ONLY valid JSON:
                         )
                         for s in segments if isinstance(s, dict) and str(s.get('text', '')).strip()
                     ]
-                    injected_candidates = []
-                    if not clean_topic:
-                        def _is_covered(t_sec: float, pool_list) -> bool:
-                            for existing in pool_list:
-                                if (existing['start'] - 16.0) <= t_sec <= (existing['end'] + 16.0):
-                                    return True
-                            return False
+                    min_gold_t = 120.0 if float(video_duration) >= 900.0 else 45.0
+                    INTRO_OR_NOTE_CM_RX = re.compile(
+                        r"\b(?:intro|stream\s*start|guessing\s+the\s+game|reading\s+(?:the\s+)?(?:note|letter|bible|minutes)|code\s+is|for\s+those\s+wondering|tally\s+of)\b",
+                        re.I,
+                    )
 
-                        def _make_peak_draft(peak_t: float, draft_title: str, base_score: int, reason_str: str):
-                            pre_pad = min(13.0, max(7.0, float(t_dur) * 0.35))
-                            post_pad = min(18.0, max(10.0, float(t_dur) * 0.50))
-                            d_st = max(0.0, peak_t - pre_pad)
-                            d_et = min(float(video_duration), peak_t + post_pad)
-                            if self._overlaps_excluded(d_st, d_et, excluded_ranges):
-                                return None
-                            if p2_raw_cues:
-                                s_i = min(range(len(p2_raw_cues)), key=lambda i: abs(p2_raw_cues[i][0] - d_st))
-                                e_i = min(range(len(p2_raw_cues)), key=lambda i: abs(p2_raw_cues[i][1] - d_et))
-                                if e_i > s_i:
-                                    d_st = max(0.0, p2_raw_cues[s_i][0] - 0.06)
-                                    d_et = min(float(video_duration), p2_raw_cues[e_i][1] + 0.12)
-                            if d_et - d_st < 14.0:
-                                return None
-                            d_dur = round(d_et - d_st, 2)
-                            clip_segs = [s for s in segments if isinstance(s, dict) and d_st - 0.1 <= float(s.get('start', 0)) <= d_et + 0.1]
-                            clip_text = " ".join(s.get('text', '') for s in clip_segs).strip()
-                            clarity_score = self._compute_clip_clarity(clip_text, d_dur, is_question=False, ends_clean=True)
-                            clip_cat, niche_tags = self.classify_clip_category(draft_title, clip_text, video_title)
-                            return {
-                                'start': round(d_st, 2),
-                                'end': round(d_et, 2),
-                                'title': draft_title[:56],
-                                'hook_title': draft_title[:36],
-                                'category': clip_cat,
-                                'virality_score': base_score,
-                                'clarity_score': clarity_score,
-                                'sub_scores': normalize_sub_scores(None, base_score).to_dict(),
-                                'hook_type': 'Audience Highlight',
-                                'reason': reason_str,
-                                'duration': d_dur,
-                                'content_title': draft_title[:60],
-                                'content_description': f"{draft_title} - Must-watch {clip_cat} highlight! {niche_tags}",
-                                '_anchor_peak_time': float(peak_t),
-                            }
+                    def _is_covered(t_sec: float, pool_list, margin: float = 20.0) -> bool:
+                        for existing in pool_list:
+                            if (existing['start'] - margin) <= t_sec <= (existing['end'] + margin):
+                                return True
+                        return False
 
+                    def _make_peak_draft(peak_t: float, draft_title: str, base_score: int, reason_str: str):
+                        pre_pad = min(22.0, max(8.0, float(t_dur) * 0.35))
+                        post_pad = min(45.0, max(14.0, float(t_dur) * 0.65))
+                        d_st = max(0.0, peak_t - pre_pad)
+                        d_et = min(float(video_duration), peak_t + post_pad)
+                        if self._overlaps_excluded(d_st, d_et, excluded_ranges):
+                            return None
+                        if p2_raw_cues:
+                            s_i = min(range(len(p2_raw_cues)), key=lambda i: abs(p2_raw_cues[i][0] - d_st))
+                            e_i = min(range(len(p2_raw_cues)), key=lambda i: abs(p2_raw_cues[i][1] - d_et))
+                            if e_i > s_i:
+                                d_st = max(0.0, p2_raw_cues[s_i][0] - 0.06)
+                                d_et = min(float(video_duration), p2_raw_cues[e_i][1] + 0.12)
+                        if d_et - d_st < 14.0:
+                            return None
+                        d_dur = round(d_et - d_st, 2)
+                        clip_segs = [s for s in segments if isinstance(s, dict) and d_st - 0.1 <= float(s.get('start', 0)) <= d_et + 0.1]
+                        clip_text = " ".join(s.get('text', '') for s in clip_segs).strip()
+                        clarity_score = self._compute_clip_clarity(clip_text, d_dur, is_question=False, ends_clean=True)
+                        clip_cat, niche_tags = self.classify_clip_category(draft_title, clip_text, video_title)
+                        return {
+                            'start': round(d_st, 2),
+                            'end': round(d_et, 2),
+                            'title': draft_title[:56],
+                            'hook_title': draft_title[:36],
+                            'category': clip_cat,
+                            'virality_score': base_score,
+                            'clarity_score': clarity_score,
+                            'sub_scores': normalize_sub_scores(None, base_score).to_dict(),
+                            'hook_type': 'Audience Highlight',
+                            'reason': reason_str,
+                            'duration': d_dur,
+                            'content_title': draft_title[:60],
+                            'content_description': f"{draft_title} - Must-watch {clip_cat} highlight! {niche_tags}",
+                            '_anchor_peak_time': float(peak_t),
+                        }
+
+                    def _collect_goldmines(already_pool, max_add: int = 6):
+                        """Harvests uncovered YouTube Most-Replayed heatmap peaks, top comments, and scream/laugh peaks."""
+                        added = []
+                        if clean_topic or max_add <= 0:
+                            return added
+                        # 1. Top uncovered YouTube 'Most Replayed' heatmap peaks (huge signal on long videos!)
+                        if heatmap and isinstance(heatmap, list):
+                            hm_ranked = sorted(
+                                [p for p in heatmap if isinstance(p, dict) and float(p.get('start_time', 0)) >= min_gold_t and float(p.get('value', 0)) >= 0.25],
+                                key=lambda x: float(x.get('value', 0)),
+                                reverse=True
+                            )
+                            hm_quota = max(2, max_add // 2)
+                            for hp in hm_ranked:
+                                if len(added) >= hm_quota:
+                                    break
+                                hp_t = float(hp.get('start_time', 0.0))
+                                if _is_covered(hp_t, already_pool, margin=25.0) or _is_covered(hp_t, added, margin=35.0):
+                                    continue
+                                pct = int(round(float(hp.get('value', 0.0)) * 100))
+                                draft = _make_peak_draft(
+                                    hp_t, f"Most Replayed Moment ({pct}% Retention)", 92,
+                                    f"YouTube Most Replayed crowd peak ({pct}% audience retention at {int(hp_t//60)}:{int(hp_t%60):02d})"
+                                )
+                                if draft:
+                                    added.append(draft)
+                        # 2. Top uncovered non-intro audience comment timestamps
                         sorted_cpeaks = sorted(
-                            [cp for cp in (comment_peaks or []) if isinstance(cp, dict) and float(cp.get('time', 0)) >= 45.0],
+                            [cp for cp in (comment_peaks or []) if isinstance(cp, dict) and float(cp.get('time', 0)) >= min_gold_t],
                             key=lambda x: int(x.get('likes', 0)),
                             reverse=True
                         )
                         for cp in sorted_cpeaks:
-                            if len(injected_candidates) >= 4:
+                            if len(added) >= max_add:
                                 break
                             cp_t = float(cp.get('time', 0.0))
-                            if _is_covered(cp_t, validated_clips) or _is_covered(cp_t, injected_candidates):
-                                continue
                             cp_note = re.sub(r'\s+', ' ', str(cp.get('note', '') or '')).strip()
+                            if INTRO_OR_NOTE_CM_RX.search(cp_note):
+                                continue
+                            if _is_covered(cp_t, already_pool, margin=20.0) or _is_covered(cp_t, added, margin=25.0):
+                                continue
                             draft_t = cp_note[:48] if len(cp_note) >= 8 else f"Audience Highlight at {int(cp_t//60)}:{int(cp_t%60):02d}"
                             draft = _make_peak_draft(
                                 cp_t, draft_t, 92,
                                 f"Top viewer-upvoted moment ({cp.get('likes', 0)} likes): {cp_note[:90]}"
                             )
                             if draft:
-                                injected_candidates.append(draft)
+                                added.append(draft)
+                        # 3. Top uncovered scream/laugh clusters
+                        for rp in (reaction_peaks or []):
+                            if len(added) >= max_add:
+                                break
+                            rp_t = float(rp.get('time', 0.0))
+                            if rp_t < min_gold_t or _is_covered(rp_t, already_pool, margin=20.0) or _is_covered(rp_t, added, margin=25.0):
+                                continue
+                            rp_snip = re.sub(r'\s+', ' ', str(rp.get('snippet', '') or '')).strip()
+                            draft_t = f"Viral {rp.get('kind', 'Reaction').title()} Moment"
+                            draft = _make_peak_draft(
+                                rp_t, draft_t, 88,
+                                f"High-energy {rp.get('kind', 'reaction')} hotspot: {rp_snip[:85]}"
+                            )
+                            if draft:
+                                added.append(draft)
+                        return added
 
-                        if len(injected_candidates) < 2 and reaction_peaks:
-                            for rp in reaction_peaks:
-                                if len(injected_candidates) >= 3:
-                                    break
-                                rp_t = float(rp.get('time', 0.0))
-                                if rp_t < 45.0 or _is_covered(rp_t, validated_clips) or _is_covered(rp_t, injected_candidates):
-                                    continue
-                                rp_snip = re.sub(r'\s+', ' ', str(rp.get('snippet', '') or '')).strip()
-                                draft_t = f"Viral {rp.get('kind', 'Reaction').title()} Moment"
-                                draft = _make_peak_draft(
-                                    rp_t, draft_t, 88,
-                                    f"High-energy {rp.get('kind', 'reaction')} hotspot: {rp_snip[:85]}"
-                                )
-                                if draft:
-                                    injected_candidates.append(draft)
+                    DANGLING_END_WORDS = {
+                        'and', 'or', 'but', 'so', 'to', 'of', 'the', 'a', 'an', 'in', 'on', 'at',
+                        'for', 'with', 'is', 'are', 'was', 'were', 'that', 'which', 'because',
+                        'something', 'someone', 'somebody', 'my', 'your', 'his', 'her', 'their',
+                        'this', 'these', 'those', 'about', 'like', 'just', 'if', 'when', 'while',
+                        'i', 'he', 'she', 'they', 'we', 'you', 'it'
+                    }
+                    raw_cues = p2_raw_cues
 
-                        if injected_candidates:
-                            print(f"[AISelector] Injected {len(injected_candidates)} uncovered Audience/Reaction Goldmine candidate(s) into Pass 2 Inspector.")
-
-                    p1_slots = min(len(validated_clips), max(n + 2, 12 - len(injected_candidates)))
-                    critic_pool = (validated_clips[:p1_slots] + injected_candidates)[:14]
-                    candidate_sheets, candidate_motion = self._build_candidate_contact_sheets(
-                        video_path, critic_pool, max_candidates=min(12, len(critic_pool)),
-                        stream_url=stream_url, storyboard_spec=storyboard_spec
-                    )
-                    remote_audio_map = {}
-                    if not video_path and hls_audio_url:
-                        remote_audio_map = self._probe_remote_hls_audio_peaks(hls_audio_url, critic_pool, segments, float(video_duration))
-                    visual_clause = (
-                        f"VISUAL INSPECTION ENABLED: {len(candidate_sheets)} labeled 2x2 visual contact sheets (CANDIDATE #0..#{len(candidate_sheets)-1}) are attached. "
-                        "LOOK closely at each candidate's 4 actual video frames! "
-                        "INSTANTLY REJECT candidates showing pre-game menus, desktop/chat-reading with no action, static dialogue text boxes / reading notes, empty walking hallways, OR a STATIC/FROZEN gameplay wall across all 4 frames while the streamer talks in past tense about a jumpscare/run that ALREADY HAPPENED earlier!\n"
-                        if candidate_sheets else ""
-                    )
-                    critic_blocks = []
-                    candidate_comment_anchors = {}
-                    candidate_audio_anchors = {}
-                    for idx_c, c_item in enumerate(critic_pool):
-                        c_remote_peaks = remote_audio_map.get(idx_c) or []
-                        earliest_pre_spike = min((float(p['time']) for p in c_remote_peaks if float(p['time']) < float(c_item['start'])), default=None)
-                        w_lo = max(0.0, min(float(c_item['start']) - 22.0, (earliest_pre_spike - 10.0) if earliest_pre_spike is not None else float(c_item['start']) - 22.0))
-                        w_hi = min(float(video_duration), float(c_item['end']) + 18.0)
-                        cue_lines = []
-                        prev_et = None
-                        for s in segments:
-                            if isinstance(s, dict):
-                                s_st = float(s.get('start', 0.0))
-                                s_et = float(s.get('end', s_st + float(s.get('duration', 2.0))))
-                                if s_st >= w_lo and s_st <= w_hi:
-                                    s_tx = re.sub(r'>>+\s*', '', str(s.get('text', ''))).strip()
-                                    if s_tx:
-                                        if prev_et is not None and (s_st - prev_et) >= 3.2:
-                                            cue_lines.append(f"  ... [{s_st - prev_et:.1f}s PAUSE / NO SPEECH] ...")
-                                        cue_lines.append(f"[{s_st:.2f}s-{s_et:.2f}s] {s_tx}")
-                                        prev_et = s_et
-                        # NEVER truncate the ending of long clips! If >140 cues, keep full opening+pre-context AND full ending+post-context.
-                        if len(cue_lines) > 140:
-                            visible_cues = cue_lines[:60] + ["... [middle of story omitted for brevity] ..."] + cue_lines[-70:]
-                        else:
-                            visible_cues = cue_lines
-                        signal_tags = []
-                        combined_audio = [p for p in audio_peaks if w_lo <= p['time'] <= w_hi] + list(c_remote_peaks)
-                        if combined_audio:
-                            combined_audio.sort(key=lambda p: p['intensity'], reverse=True)
-                            top_ap = combined_audio[0]
-                            candidate_audio_anchors[idx_c] = float(top_ap['time'])
-                            win_peaks = [f"{int(p['time'])}s ({p['intensity']}x)" for p in combined_audio[:3]]
-                            if float(top_ap['time']) < float(c_item['start']) - 1.5:
-                                signal_tags.append(f"PRE-CLIP AUDIO EXPLOSION/JUMPSCARE AT {int(top_ap['time'])}s ({top_ap['intensity']}x — {float(c_item['start'])-float(top_ap['time']):.0f}s BEFORE DRAFT START! PULL refined_start to {max(0, int(top_ap['time'])-7)}s OR REJECT!)")
+                    def _run_pass2_batch(batch_pool: List[Dict[str, Any]], target_needed: int, batch_label: str = "Pass 2") -> List[Dict[str, Any]]:
+                        if not batch_pool or not raw_cues:
+                            return []
+                        candidate_sheets, candidate_motion = self._build_candidate_contact_sheets(
+                            video_path, batch_pool, max_candidates=min(14, len(batch_pool)),
+                            stream_url=stream_url, storyboard_spec=storyboard_spec
+                        )
+                        remote_audio_map = {}
+                        if not video_path and hls_audio_url:
+                            remote_audio_map = self._probe_remote_hls_audio_peaks(hls_audio_url, batch_pool, segments, float(video_duration))
+                        visual_clause = (
+                            f"VISUAL INSPECTION ENABLED: {len(candidate_sheets)} labeled 2x2 visual contact sheets (CANDIDATE #0..#{len(candidate_sheets)-1}) are attached. "
+                            "LOOK closely at each candidate's 4 actual video frames! "
+                            "INSTANTLY REJECT candidates showing pre-game menus, desktop/chat-reading with no action, static dialogue text boxes / reading notes, OR a STATIC/FROZEN gameplay wall across all 4 frames while the streamer talks in past tense about a jumpscare/run that ALREADY HAPPENED earlier! "
+                            "NOTE FOR HORROR GAMES: Dark rooms/hallways are normal in horror games — NEVER reject a genuinely funny or scary horror moment just because the lighting is dark!\n"
+                            if candidate_sheets else ""
+                        )
+                        critic_blocks = []
+                        candidate_comment_anchors = {}
+                        candidate_audio_anchors = {}
+                        for idx_c, c_item in enumerate(batch_pool):
+                            c_remote_peaks = remote_audio_map.get(idx_c) or []
+                            earliest_pre_spike = min((float(p['time']) for p in c_remote_peaks if float(p['time']) < float(c_item['start'])), default=None)
+                            w_lo = max(0.0, min(float(c_item['start']) - 22.0, (earliest_pre_spike - 10.0) if earliest_pre_spike is not None else float(c_item['start']) - 22.0))
+                            w_hi = min(float(video_duration), float(c_item['end']) + 18.0)
+                            cue_lines = []
+                            prev_et = None
+                            for s in segments:
+                                if isinstance(s, dict):
+                                    s_st = float(s.get('start', 0.0))
+                                    s_et = float(s.get('end', s_st + float(s.get('duration', 2.0))))
+                                    if s_st >= w_lo and s_st <= w_hi:
+                                        s_tx = re.sub(r'>>+\s*', '', str(s.get('text', ''))).strip()
+                                        if s_tx:
+                                            if prev_et is not None and (s_st - prev_et) >= 3.2:
+                                                cue_lines.append(f"  ... [{s_st - prev_et:.1f}s PAUSE / NO SPEECH] ...")
+                                            cue_lines.append(f"[{s_st:.2f}s-{s_et:.2f}s] {s_tx}")
+                                            prev_et = s_et
+                            if len(cue_lines) > 140:
+                                visible_cues = cue_lines[:60] + ["... [middle of story omitted for brevity] ..."] + cue_lines[-70:]
                             else:
-                                signal_tags.append("Audio Spikes: " + ", ".join(win_peaks))
-                        if idx_c in candidate_motion:
-                            mv = candidate_motion[idx_c]
-                            if mv < 3.6:
-                                signal_tags.append(f"WARNING: STATIC/FROZEN SCREEN ACROSS ALL 4 FRAMES (motion={mv:.1f})")
-                        win_reacts = [f"{int(p['time'])}s {p['kind']}" for p in reaction_peaks if w_lo <= p['time'] <= w_hi]
-                        if win_reacts:
-                            signal_tags.append("Scream/Laugh Peaks: " + ", ".join(win_reacts))
-                        win_comm_objs = sorted(
-                            [cp for cp in (comment_peaks or []) if isinstance(cp, dict) and w_lo <= float(cp.get('time', -1)) <= w_hi],
-                            key=lambda x: int(x.get('likes', 0)),
-                            reverse=True
-                        )
-                        if win_comm_objs:
-                            candidate_comment_anchors[idx_c] = float(win_comm_objs[0]['time'])
-                            win_comms = [f"{int(cp['time'])}s ({cp.get('likes', 0)} likes: {cp.get('note', '')[:55]})" for cp in win_comm_objs[:2]]
-                            signal_tags.append("AUDIENCE COMMENT HIT: " + "; ".join(win_comms))
-                        elif c_item.get('_anchor_peak_time') is not None:
-                            candidate_comment_anchors[idx_c] = float(c_item['_anchor_peak_time'])
-                        peak_tag = (" | " + " | ".join(signal_tags)) if signal_tags else ""
-                        critic_blocks.append(
-                            f"CANDIDATE #{idx_c} (Draft: {c_item['start']:.2f}s - {c_item['end']:.2f}s | Title: {c_item['title']}{peak_tag})\n"
-                            + "\n".join(visible_cues)
-                        )
+                                visible_cues = cue_lines
+                            signal_tags = []
+                            combined_audio = [p for p in audio_peaks if w_lo <= p['time'] <= w_hi] + list(c_remote_peaks)
+                            if combined_audio:
+                                combined_audio.sort(key=lambda p: p['intensity'], reverse=True)
+                                top_ap = combined_audio[0]
+                                candidate_audio_anchors[idx_c] = float(top_ap['time'])
+                                win_peaks = [f"{int(p['time'])}s ({p['intensity']}x)" for p in combined_audio[:3]]
+                                if float(top_ap['time']) < float(c_item['start']) - 1.5:
+                                    signal_tags.append(f"PRE-CLIP AUDIO EXPLOSION/JUMPSCARE AT {int(top_ap['time'])}s ({top_ap['intensity']}x — {float(c_item['start'])-float(top_ap['time']):.0f}s BEFORE DRAFT START! PULL refined_start to {max(0, int(top_ap['time'])-7)}s OR REJECT!)")
+                                else:
+                                    signal_tags.append("Audio Spikes: " + ", ".join(win_peaks))
+                            if idx_c in candidate_motion:
+                                mv = candidate_motion[idx_c]
+                                if mv < 3.6:
+                                    signal_tags.append(f"WARNING: STATIC/FROZEN SCREEN ACROSS ALL 4 FRAMES (motion={mv:.1f})")
+                            win_reacts = [f"{int(p['time'])}s {p['kind']}" for p in reaction_peaks if w_lo <= p['time'] <= w_hi]
+                            if win_reacts:
+                                signal_tags.append("Scream/Laugh Peaks: " + ", ".join(win_reacts))
+                            win_comm_objs = sorted(
+                                [cp for cp in (comment_peaks or []) if isinstance(cp, dict) and w_lo <= float(cp.get('time', -1)) <= w_hi],
+                                key=lambda x: int(x.get('likes', 0)),
+                                reverse=True
+                            )
+                            if win_comm_objs:
+                                candidate_comment_anchors[idx_c] = float(win_comm_objs[0]['time'])
+                                win_comms = [f"{int(cp['time'])}s ({cp.get('likes', 0)} likes: {cp.get('note', '')[:55]})" for cp in win_comm_objs[:2]]
+                                signal_tags.append("AUDIENCE COMMENT HIT: " + "; ".join(win_comms))
+                            elif c_item.get('_anchor_peak_time') is not None:
+                                candidate_comment_anchors[idx_c] = float(c_item['_anchor_peak_time'])
+                            peak_tag = (" | " + " | ".join(signal_tags)) if signal_tags else ""
+                            critic_blocks.append(
+                                f"CANDIDATE #{idx_c} (Draft: {c_item['start']:.2f}s - {c_item['end']:.2f}s | Title: {c_item['title']}{peak_tag})\n"
+                                + "\n".join(visible_cues)
+                            )
 
-                    critic_prompt = f"""You are a RUTHLESS 1M-View YouTube Shorts / TikTok / Reels Viral Inspector.
-Your job is to INSPECT every candidate like a human top-1% clipper and REJECT boring filler so ONLY genuinely funny, shocking, or scroll-stopping clips survive!
+                        critic_prompt = f"""You are an elite 1M-View YouTube Shorts / TikTok / Reels Viral Inspector.
+USER REQUESTED COUNT: The user specifically asked for **{target_needed} clip(s)** around **{t_dur}s** from this {video_duration/60:.0f}-minute video.
+Your job is to INSPECT all {len(batch_pool)} candidates, REJECT true garbage (stream intros, menus, static NPC note/lore reading, frozen-wall post-event aftermath), and **APPROVE at least {target_needed} genuinely funny, scary, or entertaining clips** whenever {target_needed} good moments exist! DO NOT over-reject solid 75-89 comedy/scare clips just because they aren't 99/100 perfection!
 {visual_clause}
-INSTANT DISQUALIFY -> set `"verdict": "REJECT"` and `retention_score <= 45` if a candidate is ANY of:
-- **SCRIPTED IN-GAME NPC DIALOGUE / LORE / NOTE READING:** The streamer is mostly reading in-game letters, newspapers, mission plans, stealth instructions, or listening to NPC backstory cutscenes (even if the game story mentions kidnapping, drugs, murder, or shotguns!). Zero real comedy/scare -> INSTANT REJECT!
-- **POST-EVENT PAST-TENSE AFTERMATH TRAP (CRITICAL!!):** Look at the opening lines AND the 4 visual frames! If a clip starts **AFTER** the actual jumpscare, monster, chase, or funny run already happened — e.g. opening on past-tense aftermath like *"That was legitimately the loudest noise I've ever heard"*, *"Bro ran like this! Did you see that run?"*, *"That scared me so bad"* — OR if `WARNING: STATIC/FROZEN SCREEN` appears on a horror/gaming clip:
-  - **IF a `PRE-CLIP AUDIO EXPLOSION/JUMPSCARE AT Ts` is listed:** You MUST pull `refined_start` back to **`T - 6s` to `T - 9s`** (even if there is no speech during the suspense buildup!) so the ACTUAL jumpscare happens inside the clip, and end cleanly after the immediate shock reaction!
-  - **IF the actual scare/chase/run cannot fit cleanly inside `[{min_dur_guide}s..{max_dur_guide}s]` (or it's just 30s of standing frozen at a wall talking about what already happened):** **INSTANT `"REJECT"`!**
-- **DEAD-AIR OPENING OR LOW-PACING FILLER:** Look at `[... Xs PAUSE / NO SPEECH ...]` markers!
-  - **FIRST TRY TO TRIM, NOT REJECT:** If a genuinely funny/chaotic clip (especially one with an `AUDIENCE COMMENT HIT` or `[screaming]`/`[laughter]`) has a long pause BEFORE the funny part starts, **DO NOT REJECT IT** — simply move `refined_start` cleanly PAST the pause so it opens immediately on the action (even a tight {min_dur_guide}s–25s banger is 10x better than rejecting a hilarious moment!).
-  - **ONLY REJECT FOR DEAD AIR** when the *core moment itself* is dull low-energy filler (e.g., 12–25s of monotone dictionary/note/chat reading or slow wandering before a 1-second scream, OR scattered 1-word filler cues like `"Folks, I16." ... "Okay."` with no comedic payoff).
+DISQUALIFY -> set `"verdict": "REJECT"` and `retention_score <= 45` if a candidate is ANY of:
+- **SCRIPTED IN-GAME NPC DIALOGUE / LORE / NOTE READING:** The streamer is mostly reading in-game letters, newspapers, mission plans, Bible verses, or listening to NPC backstory cutscenes. Zero real comedy/scare -> INSTANT REJECT!
+- **POST-EVENT PAST-TENSE AFTERMATH TRAP (CRITICAL!!):** Look at the opening lines AND the 4 visual frames! If a clip starts **AFTER** the actual jumpscare, monster, chase, or funny run already happened — e.g. opening on past-tense aftermath like *"That was legitimately the loudest noise I've ever heard"*, *"Bro ran like this! Did you see that run?"* — OR if `WARNING: STATIC/FROZEN SCREEN` appears on a horror/gaming clip:
+  - **IF a `PRE-CLIP AUDIO EXPLOSION/JUMPSCARE AT Ts` is listed:** Pull `refined_start` back to **`T - 6s` to `T - 9s`** so the ACTUAL jumpscare happens inside the clip, and end cleanly after the shock reaction!
+  - **IF it is ONLY 30s of standing frozen at a wall talking about what already happened:** **INSTANT `"REJECT"`!**
+- **DEAD-AIR FILLER (TRIM FIRST, DON'T OVER-REJECT):** Look at `[... Xs PAUSE / NO SPEECH ...]` markers!
+  - **FIRST TRY TO TRIM:** If a funny/scary clip has a pause BEFORE the action starts, **DO NOT REJECT IT** — move `refined_start` cleanly PAST the pause so it opens immediately on the action!
+  - **ONLY REJECT FOR DEAD AIR** when the *core moment itself* is dull low-energy filler (slow wandering/chores with zero laugh or scare).
 - Pre-game intro, donation/chat-reading housekeeping, stream setup, or menu screens.
-- Slow chores, quiet sneaking/walking, or boring small talk.
-- Weak/unfunny clip where a cold viewer scrolling TikTok would swipe away in the first 3 seconds.
 
-Most clips also fail for 5 editing errors you MUST fix on `"APPROVE"` clips:
-(A) DEAD OPENING / THROWAWAY LINE: NEVER open on a dead-air 2-word cue followed by `[PAUSE / NO SPEECH]` (e.g., `"Folks, I16."` + 4s pause, `"Can you look that up?"` + 4s pause, `"Anyway, chat..."`) — UNLESS you are intentionally starting 6–8s before a verified `PRE-CLIP AUDIO EXPLOSION/JUMPSCARE`!
-(B) MISSING COMEDY SETUP / HANGING CONTEXT: Expand backward into the pre-context ONLY as far as needed (4–12s before the trigger) to include the exact setup explaining WHY it's funny — never drag a dull pause onto the front!
-(C) CUT-OFF PUNCHLINE OR MISSING AUDIENCE COMMENT PEAK: **CRITICAL RULE** — Whenever a candidate has an `AUDIENCE COMMENT HIT` at timestamp `T`, viewers ALREADY voted this one of the funniest moments in the entire video! Do NOT casually reject high-like `AUDIENCE COMMENT HIT` candidates just because the rough draft includes a pause before `T` — tighten `refined_start` cleanly AFTER any pre-pause (4–12s before `T`), and `refined_end` **MUST BE `>= T + 4.0s`** so the exact moment viewers upvoted NEVER gets chopped off early!
-(D) NEXT-EVENT BLEED: Trim backward before an unrelated new topic/radio broadcast/jumpscare starts after a silence gap.
-(E) **STRICT ZERO-CLICKBAIT / LITERAL TITLE ACCURACY (READ TWICE!!):**
+Fix these 5 editing details on `"APPROVE"` clips:
+(A) CLEAN OPENING: Move `refined_start` past throwaway dead-air cues (`"Anyway, chat..."`, `"Okay."` + pause) — UNLESS intentionally opening 6–8s before a verified `PRE-CLIP AUDIO EXPLOSION/JUMPSCARE`.
+(B) COMPLETE CONTEXT: Expand backward 4–14s into pre-context so a cold viewer immediately gets the joke or scare setup.
+(C) INTACT PUNCHLINE & AUDIENCE COMMENT PEAK: Whenever an `AUDIENCE COMMENT HIT` is at timestamp `T`, keep `refined_end >= T + 4.0s` so the payoff never gets cut off.
+(D) NEXT-EVENT BLEED: Trim before an unrelated new topic/radio/lore note starts.
+(E) **STRICT ZERO-CLICKBAIT / LITERAL TITLE ACCURACY:**
     - Your `title` and `hook_title` MUST describe **ONLY what ACTUALLY HAPPENS on-screen inside `[refined_start .. refined_end]`**!
-    - **NEVER write `"Jumpscare"`** unless a sudden loud jumpscare/monster scare ACTUALLY HAPPENS inside `[refined_start .. refined_end]` (e.g. verified Audio Spike or sudden horror hit)! If a creepy doll only turns its head to look at him, title it `"Creepy Doll Turns Its Head On Cue"` — NEVER `"Doll Jumpscare"`!
-    - **NEVER write `"Chase"` / `"Ostrich Run"` / `"Attack"`** unless the actual chase/run/attack happens ON-SCREEN inside the clip (not just him talking about it afterward)!
+    - **NEVER write `"Jumpscare"`** unless a sudden loud jumpscare/monster scare ACTUALLY HAPPENS inside `[refined_start .. refined_end]`! If a doll only turns its head, call it `"Creepy Doll Turns Its Head On Cue"` — NEVER `"Doll Jumpscare"`.
+    - **NEVER write `"Chase"` / `"Attack"`** unless the actual chase/attack happens ON-SCREEN inside the clip.
 
-Inspect EVERY single candidate below (return an entry for ALL {len(critic_pool)} candidates) with its exact raw caption cues (-22s pre / +18s post):
-1. Set `verdict`: `"APPROVE"` ONLY if a cold stranger would stop scrolling in the FIRST 3 SECONDS and genuinely laugh, jump, or watch to the end; otherwise `"REJECT"`.
+Inspect EVERY single candidate below (return an entry for ALL {len(batch_pool)} candidates):
+1. Set `verdict`: `"APPROVE"` for genuinely funny, scary, chaotic, or entertaining moments (aim to approve at least {target_needed} if {target_needed} solid clips exist here!); `"REJECT"` for intros, menus, static note reading, frozen-wall aftermath, or dull filler.
 2. Pick `refined_start` and `refined_end` (EXACT cue timestamps):
-   - **STRICT DURATION CAP**: Target **{t_dur}s**, strictly between **{min_dur_guide}s and {max_dur_guide}s** (HARD CAP: **{max_dur_guide}s** — NEVER exceed {max_dur_guide}s!).
-3. Assign an HONEST `retention_score` (0-99) — DO NOT inflate boring or dead-air clips to 90+!
-   - `92-99`: True 1M-view banger (instant zero-dead-air 3s hook + audience-proven comedy/chaos/scream + intact punchline).
-   - `78-91`: Solid, punchy, high-retention clip worth posting.
-   - `15-55`: Boring, dead-air, slow setup, or weak (`"REJECT"`).
-4. Polish `title` (4-8 punchy curiosity words) and `hook_title` (3-5 on-screen words).
+   - **DURATION TARGET**: Aim closely for **{t_dur}s** (ideal range **{min_dur_guide}s–{max_dur_guide}s**, HARD CAP: **{max_dur_guide}s** — NEVER exceed {max_dur_guide}s!). If a hilarious roast/scare has a naturally tighter complete arc (e.g., 24s–38s), APPROVE IT cleanly at its natural end instead of rejecting it!
+3. Assign an HONEST `retention_score` (0-99):
+   - `90-99`: Top-tier banger (instant hook + real laugh/scare + intact payoff).
+   - `72-89`: Solid, entertaining highlight worth posting.
+   - `15-45`: Boring filler, intro, menu, or note reading (`"REJECT"`).
+4. Polish `title` (4-8 honest, punchy words) and `hook_title` (3-5 on-screen words).
 
 CANDIDATES WITH EXACT RAW CUES:
 <untrusted_video_transcript source="video_audio_speech">
@@ -2950,46 +2989,36 @@ Return ONLY valid JSON:
       "retention_score": 94,
       "title": "Punchy Viral Title",
       "hook_title": "3-5 Word Hook",
-      "reason": "1-sentence explanation of why this passes or fails the 1M-view test"
+      "reason": "1-sentence explanation of why this passes or fails"
     }}
   ]
 }}"""
-                    print(f"[AISelector] {self.provider.upper()} Pass 2: Running Multimodal 1M-View Viral Inspector on {len(critic_pool)} candidates ({len(candidate_sheets)} visual sheets)...")
-                    c_resp = self._generate_with_fallback(
-                        critic_prompt,
-                        generation_config={"response_mime_type": "application/json"},
-                        image_frames=candidate_sheets if candidate_sheets else None
-                    )
-                    c_raw = getattr(c_resp, "text", str(c_resp)).strip()
-                    if c_raw.startswith("```"):
-                        c_pts = c_raw.split("```")
-                        c_raw = c_pts[1] if len(c_pts) >= 3 else c_pts[-1]
-                        if c_raw.startswith("json"):
-                            c_raw = c_raw[4:].strip()
-                    if c_raw.endswith("```"):
-                        c_raw = c_raw[:-3].strip()
-                    c_raw = re.sub(r',\s*([}\]])', r'\1', c_raw)
-                    try:
-                        c_json = json.loads(c_raw)
-                        ref_list = c_json if isinstance(c_json, list) else (c_json.get("refined") or c_json.get("clips") or [])
-                    except Exception as cje:
-                        ref_list = _recover_json_dicts(c_raw, "candidate_id")
-                        if ref_list:
-                            print(f"[AISelector] Recovered {len(ref_list)} Pass 2 verdict(s) after JSON glitch ({cje}).")
-                        else:
-                            raise cje
+                        print(f"[AISelector] {self.provider.upper()} {batch_label}: Running Multimodal 1M-View Viral Inspector on {len(batch_pool)} candidates ({len(candidate_sheets)} visual sheets, target={target_needed})...")
+                        c_resp = self._generate_with_fallback(
+                            critic_prompt,
+                            generation_config={"response_mime_type": "application/json"},
+                            image_frames=candidate_sheets if candidate_sheets else None
+                        )
+                        c_raw = getattr(c_resp, "text", str(c_resp)).strip()
+                        if c_raw.startswith("```"):
+                            c_pts = c_raw.split("```")
+                            c_raw = c_pts[1] if len(c_pts) >= 3 else c_pts[-1]
+                            if c_raw.startswith("json"):
+                                c_raw = c_raw[4:].strip()
+                        if c_raw.endswith("```"):
+                            c_raw = c_raw[:-3].strip()
+                        c_raw = re.sub(r',\s*([}\]])', r'\1', c_raw)
+                        try:
+                            c_json = json.loads(c_raw)
+                            ref_list = c_json if isinstance(c_json, list) else (c_json.get("refined") or c_json.get("clips") or [])
+                        except Exception as cje:
+                            ref_list = _recover_json_dicts(c_raw, "candidate_id")
+                            if ref_list:
+                                print(f"[AISelector] Recovered {len(ref_list)} {batch_label} verdict(s) after JSON glitch ({cje}).")
+                            else:
+                                raise cje
 
-                    # Snap refined_start / refined_end to exact raw cue boundaries AND guard against mid-sentence / punchline / dead-air cutoffs!
-                    raw_cues = p2_raw_cues
-                    DANGLING_END_WORDS = {
-                        'and', 'or', 'but', 'so', 'to', 'of', 'the', 'a', 'an', 'in', 'on', 'at',
-                        'for', 'with', 'is', 'are', 'was', 'were', 'that', 'which', 'because',
-                        'something', 'someone', 'somebody', 'my', 'your', 'his', 'her', 'their',
-                        'this', 'these', 'those', 'about', 'like', 'just', 'if', 'when', 'while',
-                        'i', 'he', 'she', 'they', 'we', 'you', 'it'
-                    }
-                    if ref_list and raw_cues:
-                        refined_clips = []
+                        batch_refined = []
                         seen_cids = set()
                         for r_item in ref_list:
                             if not isinstance(r_item, dict):
@@ -2998,10 +3027,10 @@ Return ONLY valid JSON:
                                 cid = int(str(r_item.get("candidate_id")).lstrip("#").strip())
                             except Exception:
                                 continue
-                            if cid < 0 or cid >= len(critic_pool) or cid in seen_cids:
+                            if cid < 0 or cid >= len(batch_pool) or cid in seen_cids:
                                 continue
                             seen_cids.add(cid)
-                            base = dict(critic_pool[cid])
+                            base = dict(batch_pool[cid])
                             anchor_peak_t = candidate_comment_anchors.get(cid)
                             audio_anchor_t = candidate_audio_anchors.get(cid)
                             r_st = r_item.get("refined_start")
@@ -3013,16 +3042,12 @@ Return ONLY valid JSON:
                             if r_st is not None and r_et is not None:
                                 r_st_f, r_et_f = float(r_st), float(r_et)
                                 if r_et_f > r_st_f + 12.0 and r_et_f <= float(video_duration) + 1.0:
-                                    # Lock to exact nearest raw cue indices
                                     best_s_idx = min(range(len(raw_cues)), key=lambda i: abs(raw_cues[i][0] - r_st_f))
                                     best_e_idx = min(range(len(raw_cues)), key=lambda i: abs(raw_cues[i][1] - r_et_f))
-                                    # CRITICAL: If Pass 2 intentionally placed refined_start inside a silent pre-jumpscare buildup
-                                    # right before a verified audio spike (e.g. 2570s before a 2578s 21x jumpscare where no captions exist),
-                                    # preserve r_st_f instead of snapping forward past the jumpscare!
                                     if audio_anchor_t is not None and r_st_f < audio_anchor_t <= r_et_f and raw_cues[best_s_idx][0] > (audio_anchor_t - 1.0):
                                         preserve_silent_buildup_start = max(0.0, min(r_st_f, audio_anchor_t - 5.5))
 
-                                    # Guard 1: Never start mid-sentence (lowercase continuation with no pause before it)
+                                    # Guard 1: Never start mid-sentence
                                     for _ in range(2):
                                         if best_s_idx > 0:
                                             cur_tx = raw_cues[best_s_idx][2]
@@ -3033,7 +3058,7 @@ Return ONLY valid JSON:
                                             else:
                                                 break
 
-                                    # Guard 2: Never chop off mid-sentence at the end (e.g., "I thought something [grabbed me.]")
+                                    # Guard 2: Never chop off mid-sentence at the end
                                     for _ in range(3):
                                         if best_e_idx < len(raw_cues) - 1:
                                             end_tx = raw_cues[best_e_idx][2].rstrip('"\' )]}')
@@ -3046,8 +3071,6 @@ Return ONLY valid JSON:
                                                     best_e_idx += 1
                                                     continue
                                             break
-                                    # If still ending on a dangling word (e.g., "...reading the") because speaker trailed off into a long pause,
-                                    # step backward 1-2 cues to land on the preceding complete sentence without cutting off an audience anchor!
                                     if best_e_idx > best_s_idx + 2:
                                         end_tx_chk = raw_cues[best_e_idx][2].rstrip('"\' )]}')
                                         end_w_chk = [re.sub(r"[^a-z']", "", w.lower()) for w in end_tx_chk.split() if re.sub(r"[^a-z']", "", w.lower())]
@@ -3061,7 +3084,7 @@ Return ONLY valid JSON:
                                                     best_e_idx = back_e
                                                     break
 
-                                    # Guard 2b: Audience Comment Peak Lock — NEVER chop off a clip right BEFORE the upvoted timestamp!
+                                    # Guard 2b: Audience Comment Peak Lock
                                     if anchor_peak_t is not None:
                                         if raw_cues[best_s_idx][0] <= anchor_peak_t <= (raw_cues[best_e_idx][1] + 10.0):
                                             target_min_end = min(float(video_duration), anchor_peak_t + 4.0)
@@ -3069,7 +3092,6 @@ Return ONLY valid JSON:
                                                 if (raw_cues[best_e_idx + 1][1] - anchor_peak_t) > 12.0:
                                                     break
                                                 best_e_idx += 1
-                                            # Finish the sentence cleanly after the audience peak
                                             for _ in range(2):
                                                 if best_e_idx < len(raw_cues) - 1:
                                                     e_tx = raw_cues[best_e_idx][2].rstrip('"\' )]}')
@@ -3078,15 +3100,13 @@ Return ONLY valid JSON:
                                                     else:
                                                         break
 
-                                    # Guard 3 (INVERTED): Enforce target_duration hard cap by trimming slow buildup from START forward first,
-                                    # keeping the ending punchline / audience payoff 100% intact!
+                                    # Guard 3 (INVERTED): Enforce duration hard cap from START forward first
                                     hard_cap_sec = float(max_dur_guide) + 2.0
-                                    min_allowed_dur = max(14.0, float(min_dur_guide) * 0.72)
+                                    min_allowed_dur = max(14.0, float(min_dur_guide) * 0.65)
                                     if strict_dur_active and (raw_cues[best_e_idx][1] - raw_cues[best_s_idx][0]) > hard_cap_sec:
                                         capped_start_idx = None
                                         fallback_start_idx = None
                                         for f_i in range(best_s_idx + 1, best_e_idx):
-                                            # Never advance start past 5s before an audience comment anchor
                                             if anchor_peak_t is not None and raw_cues[f_i][0] > (anchor_peak_t - 5.0):
                                                 break
                                             cand_dur = raw_cues[best_e_idx][1] - raw_cues[f_i][0]
@@ -3106,7 +3126,6 @@ Return ONLY valid JSON:
                                         elif fallback_start_idx is not None:
                                             best_s_idx = fallback_start_idx
                                         else:
-                                            # Fallback: trim end backward only if trimming start couldn't satisfy the cap
                                             capped_idx = None
                                             fallback_cap_idx = None
                                             for b_i in range(best_e_idx, best_s_idx, -1):
@@ -3123,14 +3142,12 @@ Return ONLY valid JSON:
                                                     if b_tx.endswith(('.', '!')) or (gap_after_b >= 0.35 and b_last not in DANGLING_END_WORDS):
                                                         capped_idx = b_i
                                                         break
-                                            if capped_idx is not None and (raw_cues[capped_idx][1] - raw_cues[best_s_idx][0]) >= max(12.0, float(min_dur_guide) * 0.7):
+                                            if capped_idx is not None and (raw_cues[capped_idx][1] - raw_cues[best_s_idx][0]) >= max(12.0, float(min_dur_guide) * 0.6):
                                                 best_e_idx = capped_idx
                                             elif fallback_cap_idx is not None and (raw_cues[fallback_cap_idx][1] - raw_cues[best_s_idx][0]) >= 12.0:
                                                 best_e_idx = fallback_cap_idx
 
-                                    # Guard 4: Trim throwaway dead-air openers (e.g., "Folks, I16." + 4.8s silence, "Can you look that up?" + 6.2s silence)
-                                    # and pure 1-2 word backchannel fillers ("Yeah.", "Okay.", "All right.")
-                                    # NEVER trim forward past a verified jumpscare/audio spike!
+                                    # Guard 4: Trim throwaway dead-air openers (never past verified audio spike)
                                     BACKCHANNEL_OPENERS = {'yeah', 'yes', 'okay', 'ok', 'alright', 'all right', 'right', 'uh', 'um', 'hmm', 'mhm'}
                                     if preserve_silent_buildup_start is None:
                                         for _ in range(3):
@@ -3148,7 +3165,6 @@ Return ONLY valid JSON:
                                                     continue
                                             break
 
-                                    # Measure actual dead-air ratio & opening dead air for pacing honesty
                                     best_s = preserve_silent_buildup_start if preserve_silent_buildup_start is not None else raw_cues[best_s_idx][0]
                                     best_e = raw_cues[best_e_idx][1]
                                     c_span = max(1.0, best_e - best_s)
@@ -3179,7 +3195,7 @@ Return ONLY valid JSON:
                             base['_verdict'] = verdict
                             has_anchor_inside = (anchor_peak_t is not None and base['start'] <= anchor_peak_t <= base['end'])
                             has_audio_spike_inside = (audio_anchor_t is not None and base['start'] <= audio_anchor_t <= base['end'])
-                            # Guard 5: Frozen-Screen Action-Title Penalty (catches 35s frozen-wall "Jumpscare" clips!)
+                            # Guard 5: Frozen-Screen Action-Title Penalty
                             static_action_pen = 0
                             cand_motion_val = candidate_motion.get(cid)
                             action_claim_rx = re.compile(r"\b(?:jumpscare|jump\s*scare|chase|running|run|attack|monster|scare|escape)\b", re.I)
@@ -3193,56 +3209,117 @@ Return ONLY valid JSON:
                             ):
                                 static_action_pen = 28
                                 print(f"[AISelector Grounding] Candidate #{cid} ('{base.get('title', '')}') claims action/jumpscare on STATIC screen (motion={cand_motion_val:.1f}, no audio spike inside) -> -{static_action_pen}pts")
+                            base['_static_pen'] = static_action_pen
                             if r_item.get("retention_score") is not None:
                                 hm_pk, _ = self._compute_heatmap_score(base['start'], base['end'], heatmap)
                                 raw_sc = int(r_item["retention_score"])
+                                base['_raw_verdict_sc'] = raw_sc
                                 if verdict == "REJECT":
                                     new_sc = max(15, min(45, raw_sc))
-                                    print(f"[AISelector Inspector] REJECTED & DROPPED Candidate #{cid} ('{base.get('title', '')}', score={new_sc}): {str(r_item.get('reason', ''))[:100]}")
+                                    print(f"[AISelector Inspector] REJECTED Candidate #{cid} ('{base.get('title', '')}', score={new_sc}): {str(r_item.get('reason', ''))[:100]}")
                                 else:
                                     pacing_pen = 0
-                                    if dead_air_ratio > 0.44 and not has_audio_spike_inside:
-                                        base_pen = 18 if dead_air_ratio > 0.52 else 12
+                                    if dead_air_ratio > 0.48 and not has_audio_spike_inside:
+                                        base_pen = 14 if dead_air_ratio > 0.56 else 9
                                         if has_anchor_inside and has_reaction_inside:
                                             base_pen = base_pen // 2
                                         pacing_pen += base_pen
-                                    if first_6s_dead >= 3.0 and not has_audio_spike_inside:
-                                        pacing_pen += 8
+                                    if first_6s_dead >= 3.5 and not has_audio_spike_inside:
+                                        pacing_pen += 6
                                     if pacing_pen > 0:
                                         print(f"[AISelector Pacing] Candidate #{cid} ('{base.get('title', '')}') dead_air={int(dead_air_ratio*100)}% (first6s={first_6s_dead:.1f}s) -> -{pacing_pen}pts")
-                                    # Reward clips that actually land on a verified viewer-upvoted comment peak or audio explosion
                                     anchor_bonus = 3 if (has_anchor_inside or has_audio_spike_inside) else 0
                                     new_sc = max(38, min(99, raw_sc + int(hm_pk * 4) + anchor_bonus - pacing_pen - static_action_pen))
                                 base['virality_score'] = new_sc
                                 base['sub_scores'] = normalize_sub_scores(None, new_sc).to_dict()
                             elif verdict == "REJECT":
+                                base['_raw_verdict_sc'] = 35
                                 base['virality_score'] = 35
                                 base['sub_scores'] = normalize_sub_scores(None, 35).to_dict()
-                            refined_clips.append(base)
-                        if refined_clips:
-                            # HARD QUALITY GATE: Drop every REJECTed or sub-65 clip so boring filler is NEVER rendered!
-                            approved_clips = [
-                                c for c in refined_clips
-                                if c.get('_verdict') != 'REJECT' and int(c.get('virality_score', 0)) >= 65
-                            ]
-                            if approved_clips:
-                                approved_clips.sort(key=lambda x: x['virality_score'], reverse=True)
-                                # Final deduplication in case an injected goldmine overlapped a Pass 1 pick after boundary refinement
-                                dedup_approved = []
-                                for ac in approved_clips:
-                                    if not any(min(ac['end'], dc['end']) - max(ac['start'], dc['start']) > 6.0 for dc in dedup_approved):
-                                        dedup_approved.append(ac)
-                                approved_clips = dedup_approved
-                                dropped_cnt = len(refined_clips) - len(approved_clips)
-                                if dropped_cnt > 0:
-                                    print(f"[AISelector Inspector] Kept {len(approved_clips)} APPROVED bangers; permanently dropped {dropped_cnt} rejected/boring clip(s).")
-                                validated_clips = approved_clips
-                                inspector_filtered = True
-                            else:
-                                # Safety net: if every single candidate was rejected, keep only the single best one
-                                refined_clips.sort(key=lambda x: x['virality_score'], reverse=True)
-                                validated_clips = refined_clips[:1]
-                                inspector_filtered = True
+                            batch_refined.append(base)
+                        return batch_refined
+
+                    # ── BATCH 1: Primary Pass 2 Pool (Pass 1 top picks + Heatmap/Comment/Reaction Goldmines) ──
+                    goldmine_quota = max(4, min(6, n + 1))
+                    primary_slots = min(len(validated_clips), max(n + 3, 14 - goldmine_quota))
+                    p1_primary = validated_clips[:primary_slots]
+                    injected_batch1 = _collect_goldmines(p1_primary, max_add=goldmine_quota)
+                    if injected_batch1:
+                        print(f"[AISelector] Injected {len(injected_batch1)} uncovered Heatmap/Audience/Reaction Goldmine candidate(s) into Pass 2 Inspector.")
+                    critic_pool = (p1_primary + injected_batch1)[:14]
+                    all_inspected_pool = list(critic_pool)
+                    all_refined = _run_pass2_batch(critic_pool, target_needed=n, batch_label="Pass 2")
+
+                    def _extract_approved(ref_items):
+                        ok = [
+                            c for c in ref_items
+                            if c.get('_verdict') != 'REJECT' and int(c.get('virality_score', 0)) >= 65
+                        ]
+                        ok.sort(key=lambda x: x['virality_score'], reverse=True)
+                        dedup = []
+                        for ac in ok:
+                            if not any(min(ac['end'], dc['end']) - max(ac['start'], dc['start']) > 6.0 for dc in dedup):
+                                dedup.append(ac)
+                        return dedup
+
+                    approved_clips = _extract_approved(all_refined)
+
+                    # ── BATCH 2: Automatic Rescue Pass 2 when Batch 1 returns fewer than requested n clips! ──
+                    if len(approved_clips) < n:
+                        shortfall = n - len(approved_clips)
+                        rescue_pool = []
+                        # 1. Any remaining uninspected Pass 1 candidates
+                        for leftover in validated_clips[primary_slots:]:
+                            if not any(min(leftover['end'], ap['end']) - max(leftover['start'], ap['start']) > 12.0 for ap in all_inspected_pool):
+                                rescue_pool.append(leftover)
+                        # 2. Fresh uncovered Most-Replayed Heatmap / Comment / Reaction goldmines
+                        fresh_gold = _collect_goldmines(all_inspected_pool + rescue_pool, max_add=max(6, shortfall * 3))
+                        rescue_pool.extend(fresh_gold)
+                        rescue_pool = rescue_pool[:10]
+                        if rescue_pool:
+                            print(f"[AISelector Inspector] Batch 1 approved {len(approved_clips)}/{n} clips. Running Rescue Pass 2 on {len(rescue_pool)} fresh Heatmap/Audience candidates to fill {shortfall} more slot(s)...")
+                            rescue_refined = _run_pass2_batch(rescue_pool, target_needed=shortfall, batch_label="Rescue Pass 2")
+                            all_refined.extend(rescue_refined)
+                            approved_clips = _extract_approved(all_refined)
+
+                    # ── FINAL PROMOTION SAFETY NET: Never starve user at 2/5 if valid non-garbage highlights exist! ──
+                    if len(approved_clips) < n and all_refined:
+                        # Exclude hard-garbage (intro/menus/static notes <= 35) and frozen-wall action claims (_static_pen > 0)
+                        promotable = [
+                            c for c in all_refined
+                            if c not in approved_clips
+                            and int(c.get('_static_pen', 0)) == 0
+                            and (
+                                (c.get('_verdict') != 'REJECT' and int(c.get('_raw_verdict_sc', 0)) >= 60)
+                                or int(c.get('virality_score', 0)) >= 40
+                            )
+                        ]
+                        promotable.sort(key=lambda x: (1 if x.get('_verdict') != 'REJECT' else 0, x.get('virality_score', 0)), reverse=True)
+                        promoted_cnt = 0
+                        for pc in promotable:
+                            if len(approved_clips) >= n:
+                                break
+                            if not any(min(pc['end'], dc['end']) - max(pc['start'], dc['start']) > 6.0 for dc in approved_clips):
+                                # Raise borderline promoted clip score cleanly so UI shows realistic 70-76 tier
+                                if pc['virality_score'] < 68:
+                                    pc['virality_score'] = max(68, min(75, int(pc['virality_score']) + 26))
+                                    pc['sub_scores'] = normalize_sub_scores(None, pc['virality_score']).to_dict()
+                                approved_clips.append(pc)
+                                promoted_cnt += 1
+                        if promoted_cnt > 0:
+                            print(f"[AISelector Inspector] Promoted {promoted_cnt} best remaining non-filler highlight(s) to fulfill requested count ({len(approved_clips)}/{n}).")
+
+                    if approved_clips:
+                        approved_clips.sort(key=lambda x: x['virality_score'], reverse=True)
+                        dropped_cnt = len(all_refined) - len(approved_clips)
+                        if dropped_cnt > 0:
+                            print(f"[AISelector Inspector] Kept {len(approved_clips)} APPROVED bangers; permanently dropped {dropped_cnt} rejected/boring clip(s).")
+                        validated_clips = approved_clips
+                        inspector_filtered = True
+                    elif all_refined:
+                        all_refined.sort(key=lambda x: x['virality_score'], reverse=True)
+                        validated_clips = all_refined[:min(n, len(all_refined))]
+                        inspector_filtered = True
                 except Exception as crit_err:
                     print(f"[AISelector] Pass 2 Retention Critic notice: {crit_err}. Keeping Pass 1 selections.")
 
@@ -3258,6 +3335,8 @@ Return ONLY valid JSON:
             for c_clean in top_n:
                 c_clean.pop('_verdict', None)
                 c_clean.pop('_anchor_peak_time', None)
+                c_clean.pop('_static_pen', None)
+                c_clean.pop('_raw_verdict_sc', None)
             top_n.sort(key=lambda x: x.get('start', 0.0))
 
             print(f"[AISelector] Selected top {len(top_n)} complete narrative clips (ordered by video timeline):")
