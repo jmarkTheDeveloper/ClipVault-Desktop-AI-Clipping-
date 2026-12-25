@@ -415,7 +415,7 @@ class LayoutCompositor:
                     bot_h -= 1
                     top_h = target_height - bot_h
 
-                def crop_and_fit_half(box, out_h: int, fallback_y_pct=0.0):
+                def crop_and_fit_half(box, out_h: int, fallback_y_pct=0.0, tag: str = ""):
                     x_pct = float(box.get('x', 0))
                     y_pct = float(box.get('y', fallback_y_pct))
                     w_pct = float(box.get('width', 100))
@@ -447,13 +447,14 @@ class LayoutCompositor:
                         sy2 = min(H, sy1 + sh)
                         sx1, sx2 = x1, x2
 
+                    print(f"    [LayoutCompositor] Custom Split {tag} ({out_h}px, split={split_pct:.0f}/{100-split_pct:.0f}): box=({x_pct:.1f}%,{y_pct:.1f}%,{w_pct:.1f}%x{h_pct:.1f}%) -> src=({sx1},{sy1})-({sx2},{sy2}) -> {target_width}x{out_h}")
                     # Single-pass C-level crop and resize
                     half_clip = clip.crop(x1=sx1, y1=sy1, x2=sx2, y2=sy2).resize((target_width, out_h))
                     clips_to_close.append(half_clip)
                     return half_clip
 
-                top_half = crop_and_fit_half(box_top, top_h, 0.0)
-                bot_half = crop_and_fit_half(box_bot, bot_h, 50.0)
+                top_half = crop_and_fit_half(box_top, top_h, 0.0, tag="TOP")
+                bot_half = crop_and_fit_half(box_bot, bot_h, 50.0, tag="BOT")
 
                 composed = CompositeVideoClip([
                     top_half.set_position((0, 0)),

@@ -33,6 +33,7 @@ interface PhonePreviewProps {
   isProcessing: boolean;
   progress: number;
   layout: string;
+  aspectRatio?: string;
   isMuted: boolean;
   setIsMuted: (val: boolean) => void;
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -133,11 +134,33 @@ const CroppedVideo: React.FC<{
           const ch = Math.max(20, c.height || 110);
           const cx = Math.max(0, c.x || 0);
           const cy = Math.max(0, c.y || 0);
-          const sx = (cx / 456) * vid.videoWidth;
-          const sy = (cy / 256) * vid.videoHeight;
-          const sw = Math.max(4, (cw / 456) * vid.videoWidth);
-          const sh = Math.max(4, (ch / 256) * vid.videoHeight);
-          ctx.drawImage(vid, sx, sy, sw, sh, 0, 0, dw, dh);
+          const sx1 = Math.max(0, Math.min(vid.videoWidth - 4, Math.round((cx / 456) * vid.videoWidth)));
+          const sy1 = Math.max(0, Math.min(vid.videoHeight - 4, Math.round((cy / 256) * vid.videoHeight)));
+          const sx2 = Math.max(sx1 + 4, Math.min(vid.videoWidth, Math.round(((cx + cw) / 456) * vid.videoWidth)));
+          const sy2 = Math.max(sy1 + 4, Math.min(vid.videoHeight, Math.round(((cy + ch) / 256) * vid.videoHeight)));
+          const sw = Math.max(4, sx2 - sx1);
+          const sh = Math.max(4, sy2 - sy1);
+
+          // Exact 1:1 mirror of backend engine/services/layout_compositor.py crop_and_fit_half():
+          // Center cover-crop without stretching so PhonePreview matches exported MP4 pixel-for-pixel!
+          const targetAr = dw / Math.max(1, dh);
+          const boxAr = sw / Math.max(1, sh);
+          let csx = sx1;
+          let csy = sy1;
+          let csw = sw;
+          let csh = sh;
+          if (boxAr > targetAr) {
+            csw = Math.max(4, Math.round(sh * targetAr));
+            const xc = (sx1 + sx2) / 2;
+            csx = Math.max(0, Math.min(vid.videoWidth - csw, Math.round(xc - csw / 2)));
+            csw = Math.min(vid.videoWidth - csx, csw);
+          } else {
+            csh = Math.max(4, Math.round(sw / targetAr));
+            const yc = (sy1 + sy2) / 2;
+            csy = Math.max(0, Math.min(vid.videoHeight - csh, Math.round(yc - csh / 2)));
+            csh = Math.min(vid.videoHeight - csy, csh);
+          }
+          ctx.drawImage(vid, csx, csy, csw, csh, 0, 0, dw, dh);
         }
       }
       rafId = requestAnimationFrame(renderFrame);
@@ -734,6 +757,7 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
   isProcessing,
   progress,
   layout,
+  aspectRatio = "9:16",
   isMuted,
   setIsMuted,
   videoRef,
@@ -1497,77 +1521,95 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                   </div>
                 </div>
               ) : layout === "custom_split" ? (
-                /* Custom Split Screen Preview (Adjustable Top & Bottom Crop Boxes) */
-                <div className="w-full h-full flex flex-col relative select-none bg-black pointer-events-none">
-                  <div className="absolute top-10 left-3 z-30 px-2 py-0.5 rounded-full bg-black/75 backdrop-blur-md border border-emerald-400/40 text-[9px] font-bold text-emerald-400 flex items-center gap-1 shadow-lg">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    Custom Split ({Math.round(splitRatio)}/{Math.round(100 - splitRatio)})
-                  </div>
+                /* Custom Split Screen Preview — locked to exact output aspect ratio so Top/Bottom match export 1:1 */
+                <div className="w-full h-full flex items-center justify-center bg-black relative select-none pointer-events-none">
                   <div
-                    className="w-full relative overflow-hidden"
-                    style={{ height: `${splitRatio}%` }}
-                  >
-                    <CroppedVideo
-                      videoRef={videoRef}
-                      src={activeVideoUrl}
-                      youtubeId={youtubeId}
-                      crop={cropTop}
-                      isMuted={isMuted || Boolean(activeAudioUrl)}
-                      isPlaying={isPlaying}
-                      syncTime={currentTime}
-                      onTimeUpdate={handleTimeUpdate}
-                      onSeeked={() => {
-                        if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
-                        isSeekingRef.current = false;
-                        setIsBuffering(false);
-                      }}
-                      onLoadedMetadata={handleLoadedMetadata}
-                      label="Top Crop (Amber)"
-                    />
-                  </div>
-                  {/* Draggable Divider Line — drag up/down to give Top or Bottom more screen visibility */}
-                  <div
-                    onMouseDown={(e) => {
-                      if (!setSplitRatio) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      const parent = e.currentTarget.parentElement;
-                      if (!parent) return;
-                      const rect = parent.getBoundingClientRect();
-                      const onMove = (ev: MouseEvent) => {
-                        const pct = ((ev.clientY - rect.top) / rect.height) * 100;
-                        setSplitRatio(Math.round(Math.max(25, Math.min(75, pct))));
-                      };
-                      const onUp = () => {
-                        window.removeEventListener("mousemove", onMove);
-                        window.removeEventListener("mouseup", onUp);
-                      };
-                      window.addEventListener("mousemove", onMove);
-                      window.addEventListener("mouseup", onUp);
+                    className={`${
+                      aspectRatio === "16:9" || aspectRatio === "1:1" || aspectRatio === "4:5"
+                        ? "w-full max-h-full"
+                        : "h-full max-w-full"
+                    } flex flex-col relative bg-black border-x border-white/10 shadow-[0_0_24px_rgba(0,0,0,0.9)]`}
+                    style={{
+                      aspectRatio:
+                        aspectRatio === "16:9"
+                          ? "16 / 9"
+                          : aspectRatio === "1:1"
+                          ? "1 / 1"
+                          : aspectRatio === "4:5"
+                          ? "4 / 5"
+                          : "9 / 16",
                     }}
-                    title="Drag up or down to adjust Top vs Bottom visibility"
-                    className="pointer-events-auto absolute inset-x-0 z-40 h-4 -translate-y-1/2 cursor-row-resize flex items-center justify-center group"
-                    style={{ top: `${splitRatio}%` }}
                   >
-                    <div className="w-full h-[2px] bg-emerald-400/70 group-hover:bg-emerald-300 group-hover:h-[3px] transition-all shadow-[0_0_10px_rgba(52,211,153,0.6)]" />
-                    <div className="absolute px-2 py-0.5 rounded-full bg-black/90 border border-emerald-400/80 text-[9px] font-extrabold text-emerald-300 opacity-0 group-hover:opacity-100 transition-opacity shadow-lg">
-                      {Math.round(splitRatio)}% / {Math.round(100 - splitRatio)}%
+                    <div className="absolute top-9 left-2 z-30 px-2 py-0.5 rounded-full bg-black/75 backdrop-blur-md border border-emerald-400/40 text-[9px] font-bold text-emerald-400 flex items-center gap-1 shadow-lg">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      Custom Split ({Math.round(splitRatio)}/{Math.round(100 - splitRatio)})
                     </div>
-                  </div>
-                  <div
-                    className="w-full relative overflow-hidden"
-                    style={{ height: `${100 - splitRatio}%` }}
-                  >
-                    <CroppedVideo
-                      src={activeVideoUrl}
-                      youtubeId={youtubeId}
-                      crop={cropBottom}
-                      isMuted={true}
-                      isPlaying={isPlaying}
-                      syncTime={currentTime}
-                      mirrorFromRef={videoRef}
-                      label="Bottom Crop (Cyan)"
-                    />
+                    <div
+                      className="w-full relative overflow-hidden"
+                      style={{ height: `${splitRatio}%` }}
+                    >
+                      <CroppedVideo
+                        videoRef={videoRef}
+                        src={activeVideoUrl}
+                        youtubeId={youtubeId}
+                        crop={cropTop}
+                        isMuted={isMuted || Boolean(activeAudioUrl)}
+                        isPlaying={isPlaying}
+                        syncTime={currentTime}
+                        onTimeUpdate={handleTimeUpdate}
+                        onSeeked={() => {
+                          if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+                          isSeekingRef.current = false;
+                          setIsBuffering(false);
+                        }}
+                        onLoadedMetadata={handleLoadedMetadata}
+                        label="Top Crop (Amber)"
+                      />
+                    </div>
+                    {/* Draggable Divider Line — drag up/down to give Top or Bottom more screen visibility */}
+                    <div
+                      onMouseDown={(e) => {
+                        if (!setSplitRatio) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const parent = e.currentTarget.parentElement;
+                        if (!parent) return;
+                        const rect = parent.getBoundingClientRect();
+                        const onMove = (ev: MouseEvent) => {
+                          const pct = ((ev.clientY - rect.top) / rect.height) * 100;
+                          setSplitRatio(Math.round(Math.max(25, Math.min(75, pct))));
+                        };
+                        const onUp = () => {
+                          window.removeEventListener("mousemove", onMove);
+                          window.removeEventListener("mouseup", onUp);
+                        };
+                        window.addEventListener("mousemove", onMove);
+                        window.addEventListener("mouseup", onUp);
+                      }}
+                      title="Drag up or down to adjust Top vs Bottom visibility"
+                      className="pointer-events-auto absolute inset-x-0 z-40 h-4 -translate-y-1/2 cursor-row-resize flex items-center justify-center group"
+                      style={{ top: `${splitRatio}%` }}
+                    >
+                      <div className="w-full h-[2px] bg-emerald-400/70 group-hover:bg-emerald-300 group-hover:h-[3px] transition-all shadow-[0_0_10px_rgba(52,211,153,0.6)]" />
+                      <div className="absolute px-2 py-0.5 rounded-full bg-black/90 border border-emerald-400/80 text-[9px] font-extrabold text-emerald-300 opacity-0 group-hover:opacity-100 transition-opacity shadow-lg">
+                        {Math.round(splitRatio)}% / {Math.round(100 - splitRatio)}%
+                      </div>
+                    </div>
+                    <div
+                      className="w-full relative overflow-hidden"
+                      style={{ height: `${100 - splitRatio}%` }}
+                    >
+                      <CroppedVideo
+                        src={activeVideoUrl}
+                        youtubeId={youtubeId}
+                        crop={cropBottom}
+                        isMuted={true}
+                        isPlaying={isPlaying}
+                        syncTime={currentTime}
+                        mirrorFromRef={videoRef}
+                        label="Bottom Crop (Cyan)"
+                      />
+                    </div>
                   </div>
                 </div>
               ) : layout === "gameplay_bg" ? (
