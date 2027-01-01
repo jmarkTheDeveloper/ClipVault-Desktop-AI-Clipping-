@@ -86,7 +86,6 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
   const isDraggingRef = useRef<boolean>(false);
   const [dragTime, setDragTime] = useState<number | null>(null);
   const [isBuffering, setIsBuffering] = useState(false);
-  const [sourceAr, setSourceAr] = useState<number>(16 / 9);
 
   // Zero-duplicate-stream 60 FPS canvas mirror: reads live decoded frames directly from PhonePreview's
   // single master <video> so Visual Crop Editor opens in 0ms with ZERO 'Buffering video...' cache lock!
@@ -117,10 +116,6 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
         const ctx = cvs.getContext("2d");
         if (ctx) {
           ctx.drawImage(vid, 0, 0, vid.videoWidth, vid.videoHeight, 0, 0, dw, dh);
-        }
-        const detectedAr = vid.videoWidth / vid.videoHeight;
-        if (isFinite(detectedAr) && detectedAr > 0.2 && detectedAr < 5) {
-          setSourceAr((prev) => (Math.abs(prev - detectedAr) > 0.01 ? detectedAr : prev));
         }
         setIsBuffering((prev) => (prev ? false : prev));
       } else if (vid && vid.readyState < 2) {
@@ -180,91 +175,30 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
     commitSeek(currentTime + delta);
   };
 
-  const canvasAr =
-    aspectRatio === "16:9"
-      ? 16 / 9
-      : aspectRatio === "1:1"
-      ? 1
-      : aspectRatio === "4:5"
-      ? 4 / 5
-      : aspectRatio === "original"
-      ? sourceAr
-      : 9 / 16;
-
-  // Exact mirror of backend layout_compositor.py cover-crop math on the 456x256 stage
-  const getExportSafeRect = (box: CropBox, panelHeightPct: number) => {
-    const pct = Math.max(20, Math.min(80, panelHeightPct));
-    const targetAr = canvasAr / (pct / 100);
-    const cw = Math.max(4, box.width || 4);
-    const ch = Math.max(4, box.height || 4);
-    const boxAr = ((cw / 456) * sourceAr) / (ch / 256);
-    if (boxAr > targetAr) {
-      const keepW = (ch / 256) * (targetAr / sourceAr) * 456;
-      const insetX = Math.max(0, (cw - keepW) / 2);
-      return { left: insetX, top: 0, width: Math.min(cw, keepW), height: ch, isCropped: insetX > 2.5 };
-    } else {
-      const keepH = (cw / 456) * (sourceAr / targetAr) * 256;
-      const insetY = Math.max(0, (ch - keepH) / 2);
-      return { left: 0, top: insetY, width: cw, height: Math.min(ch, keepH), isCropped: insetY > 2.5 };
-    }
-  };
-
-  const snapBoxToRatio = (box: CropBox, panelHeightPct: number): CropBox => {
-    const safe = getExportSafeRect(box, panelHeightPct);
-    const nx = Math.max(0, Math.min(456 - safe.width, box.x + safe.left));
-    const ny = Math.max(0, Math.min(256 - safe.height, box.y + safe.top));
-    return {
-      x: Math.round(nx),
-      y: Math.round(ny),
-      width: Math.max(24, Math.round(safe.width)),
-      height: Math.max(24, Math.round(safe.height)),
-    };
-  };
-
-  const snapBoxesToExportRatio = () => {
-    setCropTop((prev) => snapBoxToRatio(prev, splitRatio));
-    setCropBottom((prev) => snapBoxToRatio(prev, 100 - splitRatio));
-  };
-
-  // Preset Handlers (auto-matched to current splitRatio so zero hidden margins clutter the stage)
-  const applyPresetMatched = (topBox: CropBox, botBox: CropBox) => {
-    setCropTop(snapBoxToRatio(topBox, splitRatio));
-    setCropBottom(snapBoxToRatio(botBox, 100 - splitRatio));
-  };
-
+  // Preset Handlers (pure direct crop boxes — 100% of each box is captured in preview and export)
   const applyTinyWebcamPreset = () => {
-    applyPresetMatched(
-      { x: 10, y: 120, width: 140, height: 110 },
-      { x: 0, y: 0, width: 456, height: 256 }
-    );
+    setCropTop({ x: 20, y: 130, width: 140, height: 110 });
+    setCropBottom({ x: 0, y: 0, width: 456, height: 256 });
   };
 
   const applyStreamerPreset = () => {
-    applyPresetMatched(
-      { x: 10, y: 12, width: 150, height: 115 },
-      { x: 0, y: 0, width: 456, height: 256 }
-    );
+    setCropTop({ x: 15, y: 15, width: 150, height: 115 });
+    setCropBottom({ x: 0, y: 0, width: 456, height: 256 });
   };
 
   const applyPodcastPreset = () => {
-    applyPresetMatched(
-      { x: 0, y: 0, width: 228, height: 256 },
-      { x: 228, y: 0, width: 228, height: 256 }
-    );
+    setCropTop({ x: 0, y: 0, width: 228, height: 256 });
+    setCropBottom({ x: 228, y: 0, width: 228, height: 256 });
   };
 
   const applyCinematicPreset = () => {
-    applyPresetMatched(
-      { x: 0, y: 20, width: 456, height: 180 },
-      { x: 128, y: 136, width: 200, height: 120 }
-    );
+    setCropTop({ x: 0, y: 20, width: 456, height: 180 });
+    setCropBottom({ x: 128, y: 136, width: 200, height: 120 });
   };
 
   const applyStandard5050 = () => {
-    applyPresetMatched(
-      { x: 0, y: 0, width: 456, height: 128 },
-      { x: 0, y: 128, width: 456, height: 128 }
-    );
+    setCropTop({ x: 0, y: 0, width: 456, height: 128 });
+    setCropBottom({ x: 0, y: 128, width: 456, height: 128 });
   };
 
   const swapCrops = () => {
@@ -272,9 +206,6 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
     setCropTop({ ...cropBottom });
     setCropBottom(temp);
   };
-
-  const topSafe = getExportSafeRect(cropTop, splitRatio);
-  const botSafe = getExportSafeRect(cropBottom, 100 - splitRatio);
 
   return (
     <div className="w-full flex-1 flex flex-col space-y-3.5 animate-fadeIn select-none">
@@ -302,23 +233,13 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
           <span className="text-[10px] font-extrabold text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
             <Sparkles className="w-3 h-3" /> 1-Click Pro Crop Presets
           </span>
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={snapBoxesToExportRatio}
-              title="Trim excess margins so both boxes match your exact 9:16 split output"
-              className="text-[10px] text-emerald-400 hover:text-emerald-300 flex items-center gap-1 font-bold cursor-pointer"
-            >
-              Match 9:16 Ratio
-            </button>
-            <button
-              type="button"
-              onClick={swapCrops}
-              className="text-[10px] text-gray-400 hover:text-emerald-400 flex items-center gap-1 font-bold cursor-pointer"
-            >
-              <ArrowUpDown className="w-3 h-3" /> Swap Boxes
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={swapCrops}
+            className="text-[10px] text-gray-400 hover:text-emerald-400 flex items-center gap-1 font-bold cursor-pointer"
+          >
+            <ArrowUpDown className="w-3 h-3" /> Swap Boxes
+          </button>
         </div>
         <div className="grid grid-cols-5 gap-1.5">
           <button
@@ -463,20 +384,7 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
           bounds="parent"
           className="group cursor-move z-20"
         >
-          <div className="absolute inset-0 border-2 border-emerald-400 bg-emerald-400/10 shadow-[0_0_20px_rgba(52,211,153,0.35)]">
-            {topSafe.isCropped && (
-              <div className="absolute inset-0 overflow-hidden pointer-events-none">
-                <div
-                  className="absolute border border-dashed border-emerald-200/90"
-                  style={{
-                    left: `${topSafe.left}px`,
-                    top: `${topSafe.top}px`,
-                    width: `${topSafe.width}px`,
-                    height: `${topSafe.height}px`,
-                  }}
-                />
-              </div>
-            )}
+          <div className="absolute inset-0 border-2 border-emerald-400 bg-emerald-400/15 shadow-[0_0_20px_rgba(52,211,153,0.35)]">
             <span
               className={`absolute left-0 z-20 text-[9px] font-black text-emerald-300 bg-black/90 border border-emerald-400/40 px-1.5 py-0.5 rounded w-max uppercase tracking-wider pointer-events-none ${
                 cropTop.y >= 18 ? "-top-[18px]" : "top-0.5 left-0.5"
@@ -512,51 +420,16 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
           bounds="parent"
           className="group cursor-move z-10"
         >
-          <div className="absolute inset-0 border-2 border-cyan-400 bg-cyan-400/10 shadow-[0_0_20px_rgba(34,211,238,0.35)]">
-            {botSafe.isCropped && (
-              <div className="absolute inset-0 overflow-hidden pointer-events-none">
-                <div
-                  className="absolute border border-dashed border-cyan-200/70"
-                  style={{
-                    left: `${botSafe.left}px`,
-                    top: `${botSafe.top}px`,
-                    width: `${botSafe.width}px`,
-                    height: `${botSafe.height}px`,
-                  }}
-                />
-              </div>
-            )}
+          <div className="absolute inset-0 border-2 border-cyan-400 bg-cyan-400/15 shadow-[0_0_20px_rgba(34,211,238,0.35)]">
             <span
-              className={`absolute left-0 z-20 text-[9px] font-black text-cyan-300 bg-black/90 border border-cyan-400/40 px-1.5 py-0.5 rounded w-max uppercase tracking-wider pointer-events-none ${
-                cropBottom.y >= 18 ? "-top-[18px]" : "top-1 left-1"
+              className={`absolute right-1 z-20 text-[9px] font-black text-cyan-300 bg-black/90 border border-cyan-400/40 px-1.5 py-0.5 rounded w-max uppercase tracking-wider pointer-events-none ${
+                cropBottom.y >= 18 ? "-top-[18px]" : "top-1"
               }`}
             >
               BOTTOM ({Math.round(100 - splitRatio)}%) · {Math.round(cropBottom.width)}x{Math.round(cropBottom.height)}
             </span>
           </div>
         </Rnd>
-      </div>
-
-      {/* Live Export Safe-Frame Indicator */}
-      <div className="w-[456px] mx-auto flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-white/[0.03] border border-white/10 text-[10px]">
-        {topSafe.isCropped || botSafe.isCropped ? (
-          <>
-            <span className="text-gray-300">
-              <span className="text-white font-bold">Dashed inner guide</span> = exact {aspectRatio} exported frame. Click Snap to match boxes.
-            </span>
-            <button
-              type="button"
-              onClick={snapBoxesToExportRatio}
-              className="ml-2 shrink-0 px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-bold hover:bg-emerald-500/30 cursor-pointer"
-            >
-              Snap
-            </button>
-          </>
-        ) : (
-          <span className="text-emerald-400 font-semibold">
-            Exact {aspectRatio} match — 100% of both boxes will appear in the exported clip.
-          </span>
-        )}
       </div>
 
       {/* Synchronized Playback Dock for Precise Scene Scrubbing */}

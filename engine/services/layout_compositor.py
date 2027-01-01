@@ -420,36 +420,16 @@ class LayoutCompositor:
                     y_pct = float(box.get('y', fallback_y_pct))
                     w_pct = float(box.get('width', 100))
                     h_pct = float(box.get('height', 50))
-                    target_ar = float(target_width) / float(max(1, out_h))
 
                     x1 = max(0, min(W - 4, int(round((x_pct / 100.0) * W))))
                     y1 = max(0, min(H - 4, int(round((y_pct / 100.0) * H))))
                     x2 = max(x1 + 4, min(W, int(round(((x_pct + w_pct) / 100.0) * W))))
                     y2 = max(y1 + 4, min(H, int(round(((y_pct + h_pct) / 100.0) * H))))
 
-                    cw = max(4, x2 - x1)
-                    ch = max(4, y2 - y1)
-                    box_ar = float(cw) / float(ch)
-
-                    # Calculate direct cover-fit source crop box in a single operation
-                    if box_ar > target_ar:
-                        # Box is wider than target half: crop width to match target aspect ratio
-                        sw = max(4, int(round(ch * target_ar)))
-                        xc = (x1 + x2) / 2.0
-                        sx1 = max(0, min(W - sw, int(round(xc - sw / 2.0))))
-                        sx2 = min(W, sx1 + sw)
-                        sy1, sy2 = y1, y2
-                    else:
-                        # Box is taller than target half: crop height to match target aspect ratio
-                        sh = max(4, int(round(cw / target_ar)))
-                        yc = (y1 + y2) / 2.0
-                        sy1 = max(0, min(H - sh, int(round(yc - sh / 2.0))))
-                        sy2 = min(H, sy1 + sh)
-                        sx1, sx2 = x1, x2
-
-                    print(f"    [LayoutCompositor] Custom Split {tag} ({out_h}px, split={split_pct:.0f}/{100-split_pct:.0f}): box=({x_pct:.1f}%,{y_pct:.1f}%,{w_pct:.1f}%x{h_pct:.1f}%) -> src=({sx1},{sy1})-({sx2},{sy2}) -> {target_width}x{out_h}")
-                    # Single-pass C-level crop and resize
-                    half_clip = clip.crop(x1=sx1, y1=sy1, x2=sx2, y2=sy2).resize((target_width, out_h))
+                    # Capture 100% of the exact box drawn by the user (zero side/top cropping)
+                    # matching PhonePreview CroppedVideo 1:1 pixel-for-pixel.
+                    print(f"    [LayoutCompositor] Custom Split {tag} ({out_h}px, split={split_pct:.0f}/{100-split_pct:.0f}): exact box=({x_pct:.1f}%,{y_pct:.1f}%,{w_pct:.1f}%x{h_pct:.1f}%) -> src=({x1},{y1})-({x2},{y2}) -> {target_width}x{out_h}")
+                    half_clip = clip.crop(x1=x1, y1=y1, x2=x2, y2=y2).resize((target_width, out_h))
                     clips_to_close.append(half_clip)
                     return half_clip
 

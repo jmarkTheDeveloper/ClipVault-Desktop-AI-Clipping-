@@ -153,25 +153,8 @@ const CroppedVideo: React.FC<{
           const sh = Math.max(4, sy2 - sy1);
 
           // Exact 1:1 mirror of backend engine/services/layout_compositor.py crop_and_fit_half():
-          // Center cover-crop without stretching so PhonePreview matches exported MP4 pixel-for-pixel!
-          const targetAr = dw / Math.max(1, dh);
-          const boxAr = sw / Math.max(1, sh);
-          let csx = sx1;
-          let csy = sy1;
-          let csw = sw;
-          let csh = sh;
-          if (boxAr > targetAr) {
-            csw = Math.max(4, Math.round(sh * targetAr));
-            const xc = (sx1 + sx2) / 2;
-            csx = Math.max(0, Math.min(vid.videoWidth - csw, Math.round(xc - csw / 2)));
-            csw = Math.min(vid.videoWidth - csx, csw);
-          } else {
-            csh = Math.max(4, Math.round(sw / targetAr));
-            const yc = (sy1 + sy2) / 2;
-            csy = Math.max(0, Math.min(vid.videoHeight - csh, Math.round(yc - csh / 2)));
-            csh = Math.min(vid.videoHeight - csy, csh);
-          }
-          ctx.drawImage(vid, csx, csy, csw, csh, 0, 0, dw, dh);
+          // Captures 100% of the exact box the user drew without chopping off left/right/top/bottom edges.
+          ctx.drawImage(vid, sx1, sy1, sw, sh, 0, 0, dw, dh);
         }
       }
       rafId = requestAnimationFrame(renderFrame);

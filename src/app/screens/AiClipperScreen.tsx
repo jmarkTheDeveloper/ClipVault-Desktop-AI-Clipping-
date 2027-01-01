@@ -598,8 +598,8 @@ export const AiClipperScreen: React.FC<Props> = ({
 
   // Crop Editor State
   const [cropModalOpen, setCropModalOpen] = useState<"none" | "top" | "bottom">("none");
-  const [cropTop, setCropTop] = useState<CropBox>({ x: 12, y: 120, width: 124, height: 110 });
-  const [cropBottom, setCropBottom] = useState<CropBox>({ x: 84, y: 0, width: 288, height: 256 });
+  const [cropTop, setCropTop] = useState<CropBox>({ x: 20, y: 130, width: 140, height: 110 });
+  const [cropBottom, setCropBottom] = useState<CropBox>({ x: 0, y: 0, width: 456, height: 256 });
   const [splitRatio, setSplitRatio] = useState<number>(50);
 
   // Progress & Execution
