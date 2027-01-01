@@ -180,38 +180,6 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
     commitSeek(currentTime + delta);
   };
 
-  // Preset Handlers
-  const applyTinyWebcamPreset = () => {
-    setCropTop({ x: 20, y: 130, width: 140, height: 110 });
-    setCropBottom({ x: 0, y: 0, width: 456, height: 256 });
-  };
-
-  const applyStreamerPreset = () => {
-    setCropTop({ x: 15, y: 15, width: 150, height: 115 });
-    setCropBottom({ x: 0, y: 0, width: 456, height: 256 });
-  };
-
-  const applyPodcastPreset = () => {
-    setCropTop({ x: 0, y: 0, width: 228, height: 256 });
-    setCropBottom({ x: 228, y: 0, width: 228, height: 256 });
-  };
-
-  const applyCinematicPreset = () => {
-    setCropTop({ x: 0, y: 20, width: 456, height: 180 });
-    setCropBottom({ x: 128, y: 136, width: 200, height: 120 });
-  };
-
-  const applyStandard5050 = () => {
-    setCropTop({ x: 0, y: 0, width: 456, height: 128 });
-    setCropBottom({ x: 0, y: 128, width: 456, height: 128 });
-  };
-
-  const swapCrops = () => {
-    const temp = { ...cropTop };
-    setCropTop({ ...cropBottom });
-    setCropBottom(temp);
-  };
-
   const canvasAr =
     aspectRatio === "16:9"
       ? 16 / 9
@@ -241,20 +209,68 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
     }
   };
 
-  const snapBoxesToExportRatio = () => {
-    const snapOne = (box: CropBox, panelHeightPct: number): CropBox => {
-      const safe = getExportSafeRect(box, panelHeightPct);
-      const nx = Math.max(0, Math.min(456 - safe.width, box.x + safe.left));
-      const ny = Math.max(0, Math.min(256 - safe.height, box.y + safe.top));
-      return {
-        x: Math.round(nx),
-        y: Math.round(ny),
-        width: Math.max(24, Math.round(safe.width)),
-        height: Math.max(24, Math.round(safe.height)),
-      };
+  const snapBoxToRatio = (box: CropBox, panelHeightPct: number): CropBox => {
+    const safe = getExportSafeRect(box, panelHeightPct);
+    const nx = Math.max(0, Math.min(456 - safe.width, box.x + safe.left));
+    const ny = Math.max(0, Math.min(256 - safe.height, box.y + safe.top));
+    return {
+      x: Math.round(nx),
+      y: Math.round(ny),
+      width: Math.max(24, Math.round(safe.width)),
+      height: Math.max(24, Math.round(safe.height)),
     };
-    setCropTop((prev) => snapOne(prev, splitRatio));
-    setCropBottom((prev) => snapOne(prev, 100 - splitRatio));
+  };
+
+  const snapBoxesToExportRatio = () => {
+    setCropTop((prev) => snapBoxToRatio(prev, splitRatio));
+    setCropBottom((prev) => snapBoxToRatio(prev, 100 - splitRatio));
+  };
+
+  // Preset Handlers (auto-matched to current splitRatio so zero hidden margins clutter the stage)
+  const applyPresetMatched = (topBox: CropBox, botBox: CropBox) => {
+    setCropTop(snapBoxToRatio(topBox, splitRatio));
+    setCropBottom(snapBoxToRatio(botBox, 100 - splitRatio));
+  };
+
+  const applyTinyWebcamPreset = () => {
+    applyPresetMatched(
+      { x: 10, y: 120, width: 140, height: 110 },
+      { x: 0, y: 0, width: 456, height: 256 }
+    );
+  };
+
+  const applyStreamerPreset = () => {
+    applyPresetMatched(
+      { x: 10, y: 12, width: 150, height: 115 },
+      { x: 0, y: 0, width: 456, height: 256 }
+    );
+  };
+
+  const applyPodcastPreset = () => {
+    applyPresetMatched(
+      { x: 0, y: 0, width: 228, height: 256 },
+      { x: 228, y: 0, width: 228, height: 256 }
+    );
+  };
+
+  const applyCinematicPreset = () => {
+    applyPresetMatched(
+      { x: 0, y: 20, width: 456, height: 180 },
+      { x: 128, y: 136, width: 200, height: 120 }
+    );
+  };
+
+  const applyStandard5050 = () => {
+    applyPresetMatched(
+      { x: 0, y: 0, width: 456, height: 128 },
+      { x: 0, y: 128, width: 456, height: 128 }
+    );
+  };
+
+  const swapCrops = () => {
+    const temp = { ...cropTop };
+    setCropTop({ ...cropBottom });
+    setCropBottom(temp);
   };
 
   const topSafe = getExportSafeRect(cropTop, splitRatio);
@@ -451,7 +467,7 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
             {topSafe.isCropped && (
               <div className="absolute inset-0 overflow-hidden pointer-events-none">
                 <div
-                  className="absolute border-2 border-dashed border-white/95 bg-emerald-400/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.5)]"
+                  className="absolute border border-dashed border-emerald-200/90"
                   style={{
                     left: `${topSafe.left}px`,
                     top: `${topSafe.top}px`,
@@ -500,7 +516,7 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
             {botSafe.isCropped && (
               <div className="absolute inset-0 overflow-hidden pointer-events-none">
                 <div
-                  className="absolute border-2 border-dashed border-white/95 bg-cyan-400/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.5)]"
+                  className="absolute border border-dashed border-cyan-200/70"
                   style={{
                     left: `${botSafe.left}px`,
                     top: `${botSafe.top}px`,
@@ -526,7 +542,7 @@ export const CropEditorModal: React.FC<CropEditorModalProps> = ({
         {topSafe.isCropped || botSafe.isCropped ? (
           <>
             <span className="text-gray-300">
-              <span className="text-white font-bold">Dashed white frame</span> = exact {aspectRatio} exported area (darkened edges are trimmed).
+              <span className="text-white font-bold">Dashed inner guide</span> = exact {aspectRatio} exported frame. Click Snap to match boxes.
             </span>
             <button
               type="button"

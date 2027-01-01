@@ -1298,21 +1298,21 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
   };
 
   return (
-    <div ref={containerRef} className="flex-1 flex flex-col items-center justify-center p-6 bg-[#0a0a0a] select-none relative overflow-hidden">
+    <div ref={containerRef} className="flex-1 flex flex-col items-center justify-center px-6 py-4 bg-[#0a0a0a] select-none relative overflow-hidden">
       {/* Background Ambient Glow */}
       <div className="absolute w-[500px] h-[500px] bg-emerald-400/5 rounded-full blur-3xl pointer-events-none" />
 
-      {/* 9:16 Smartphone Mockup */}
-      <div id="tour-step-phone-preview" className="relative w-[400px] h-[780px] max-h-[88vh] bg-black rounded-[54px] p-3.5 shadow-[0_0_90px_rgba(0,0,0,0.9)] border-[8px] border-[#222] ring-1 ring-white/15 flex flex-col z-10">
+      {/* True 9:16 Full-Bleed Smartphone Mockup (edge-to-edge video, zero sidebars) */}
+      <div id="tour-step-phone-preview" className="relative bg-black rounded-[44px] p-2.5 shadow-[0_0_90px_rgba(0,0,0,0.9)] border-[7px] border-[#222] ring-1 ring-white/15 flex flex-col items-center z-10 shrink-0">
         {/* Dynamic Island / Speaker Pill */}
-        <div className="absolute top-6 left-1/2 -translate-x-1/2 w-24 h-4 bg-[#111] rounded-full z-40 flex items-center justify-center shadow-inner border border-white/5 pointer-events-none">
-          <div className="w-2.5 h-2.5 rounded-full bg-[#1c1c1e] mr-2" />
-          <div className="w-10 h-1.5 rounded-full bg-[#1c1c1e]" />
+        <div className="absolute top-4 left-1/2 -translate-x-1/2 w-20 h-3.5 bg-[#111] rounded-full z-40 flex items-center justify-center shadow-inner border border-white/5 pointer-events-none">
+          <div className="w-2 h-2 rounded-full bg-[#1c1c1e] mr-1.5" />
+          <div className="w-8 h-1 rounded-full bg-[#1c1c1e]" />
         </div>
 
-        {/* Screen Viewport */}
-        <div className="relative flex-1 bg-[#111] rounded-[42px] overflow-hidden flex flex-col border border-white/5">
-          {/* Upper Video / Canvas Viewport */}
+        {/* True 9:16 Screen Viewport */}
+        <div className="relative h-[min(64vh,560px)] aspect-[9/16] bg-[#111] rounded-[34px] overflow-hidden flex flex-col border border-white/5">
+          {/* Full-Bleed Video / Canvas Viewport */}
           <div className="flex-1 relative overflow-hidden flex items-center justify-center bg-black select-none">
             {isProcessing ? (
             <div className="flex flex-col items-center justify-center space-y-4 p-6 text-center z-30">
@@ -1521,26 +1521,28 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                   </div>
                 </div>
               ) : layout === "custom_split" ? (
-                /* Custom Split Screen Preview — locked to exact output aspect ratio so Top/Bottom match export 1:1 */
+                /* Custom Split Screen Preview — full-bleed inside true 9:16 phone screen so Top/Bottom match export 1:1 */
                 <div className="w-full h-full flex items-center justify-center bg-black relative select-none pointer-events-none">
                   <div
                     className={`${
                       aspectRatio === "16:9" || aspectRatio === "1:1" || aspectRatio === "4:5"
                         ? "w-full max-h-full"
-                        : "h-full max-w-full"
-                    } flex flex-col relative bg-black border-x border-white/10 shadow-[0_0_24px_rgba(0,0,0,0.9)]`}
-                    style={{
-                      aspectRatio:
-                        aspectRatio === "16:9"
-                          ? "16 / 9"
-                          : aspectRatio === "1:1"
-                          ? "1 / 1"
-                          : aspectRatio === "4:5"
-                          ? "4 / 5"
-                          : "9 / 16",
-                    }}
+                        : "w-full h-full"
+                    } flex flex-col relative bg-black`}
+                    style={
+                      aspectRatio === "16:9" || aspectRatio === "1:1" || aspectRatio === "4:5"
+                        ? {
+                            aspectRatio:
+                              aspectRatio === "16:9"
+                                ? "16 / 9"
+                                : aspectRatio === "1:1"
+                                ? "1 / 1"
+                                : "4 / 5",
+                          }
+                        : undefined
+                    }
                   >
-                    <div className="absolute top-9 left-2 z-30 px-2 py-0.5 rounded-full bg-black/75 backdrop-blur-md border border-emerald-400/40 text-[9px] font-bold text-emerald-400 flex items-center gap-1 shadow-lg">
+                    <div className="absolute top-9 left-2.5 z-30 px-2 py-0.5 rounded-full bg-black/75 backdrop-blur-md border border-emerald-400/40 text-[9px] font-bold text-emerald-400 flex items-center gap-1 shadow-lg">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                       Custom Split ({Math.round(splitRatio)}/{Math.round(100 - splitRatio)})
                     </div>
@@ -1830,7 +1832,7 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
               )}
 
               {/* Shared Video Controls Overlay (Mute + Mini Play) */}
-              <div className="absolute top-3 right-3 z-30 flex items-center gap-1.5 pointer-events-auto">
+              <div className="absolute top-9 right-2.5 z-30 flex items-center gap-1.5 pointer-events-auto">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -1936,10 +1938,15 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
             </div>
           )}
           </div>
+        </div>
 
-          {/* Integrated Mobile Playback & Timestamp Dock Inside Phone Screen */}
-          {hasMedia && !isProcessing && (
-            <div className="w-full bg-[#0d0d0f]/95 backdrop-blur-xl border-t border-white/10 p-3 space-y-2 z-30 shrink-0 select-none">
+        {/* Home Indicator Bar (Swipe Bar) */}
+        <div className="w-24 h-1 bg-white/20 rounded-full mx-auto mt-1.5 pointer-events-none shrink-0" />
+      </div>
+
+      {/* Detached Sleek Playback & Timestamp Control Dock Below 9:16 Phone */}
+      {hasMedia && !isProcessing && (
+        <div className="mt-3 w-[380px] max-w-full rounded-2xl bg-[#0d0d0f]/95 backdrop-blur-xl border border-white/10 p-3 space-y-2 z-30 shrink-0 select-none shadow-[0_12px_40px_rgba(0,0,0,0.75)]">
               {/* Timeline Scrubber & Timestamp Readout */}
               <div className="flex items-center justify-between text-[11px] font-mono text-gray-300 font-bold">
                 <span className="text-emerald-400 flex items-center gap-1">
@@ -2173,11 +2180,6 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
               )}
             </div>
           )}
-        </div>
-
-        {/* Home Indicator Bar (Swipe Bar) */}
-        <div className="w-32 h-1 bg-white/20 rounded-full mx-auto mt-2 mb-0.5 pointer-events-none shrink-0" />
-      </div>
 
       {/* Ask ClipVault AI Video Assistant Panel */}
       <AskStudioPanel
