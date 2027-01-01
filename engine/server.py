@@ -473,9 +473,10 @@ try:
 except Exception:
     pass
 
-# Bounded 2 MB window per upstream request stays inside YouTube CDN's unthrottled burst window
-# (90+ Mbps vs 170 KB/s when sending an open-ended Range: bytes=0- header).
-_REMOTE_CHUNK_WINDOW = 2 * 1024 * 1024
+# Bounded 4 MB single-response 206 window stays inside YouTube CDN's unthrottled burst window
+# AND guarantees Content-Length always matches the bytes actually sent (zero ERR_CONTENT_LENGTH_MISMATCH
+# and zero stalled background generator loops when Chromium seeks across long 1-2h videos).
+_REMOTE_CHUNK_WINDOW = 4 * 1024 * 1024
 
 
 @app.get("/stream")
@@ -494,7 +495,9 @@ def stream_media(request: Request, path: Optional[str] = None, url: Optional[str
         target_path = None
 
     if target_url:
-        # Proxy remote video stream using bounded 2 MB range windows to bypass YouTube CDN throttling
+        # Proxy remote video stream using a single bounded 206 range window per request.
+        # Chromium's HTML5 media engine natively requests the next byte window on demand, which
+        # avoids mid-stream Content-Length mismatches, zombie seek threads, and infinite buffering.
         base_headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
             "Accept": "*/*",
@@ -513,19 +516,43 @@ def stream_media(request: Request, path: Optional[str] = None, url: Optional[str
             except Exception:
                 pass
 
-        first_window_end = (
+        window_end = (
             min(requested_end, start_byte + _REMOTE_CHUNK_WINDOW - 1)
             if requested_end is not None
             else (start_byte + _REMOTE_CHUNK_WINDOW - 1)
         )
-        first_headers = dict(base_headers)
-        first_headers["Range"] = f"bytes={start_byte}-{first_window_end}"
+        req_headers = dict(base_headers)
+        req_headers["Range"] = f"bytes={start_byte}-{window_end}"
 
         try:
-            r = _REMOTE_STREAM_SESSION.get(target_url, headers=first_headers, stream=True, timeout=(5, 15))
+            r = None
+            last_exc = None
+            for attempt in range(2):
+                try:
+                    r = _REMOTE_STREAM_SESSION.get(target_url, headers=req_headers, stream=True, timeout=(5, 15))
+                    if r.status_code >= 500 and attempt == 0:
+                        r.close()
+                        r = None
+                        time.sleep(0.25)
+                        continue
+                    break
+                except Exception as req_err:
+                    last_exc = req_err
+                    if r is not None:
+                        try:
+                            r.close()
+                        except Exception:
+                            pass
+                        r = None
+                    if attempt == 0:
+                        time.sleep(0.25)
+            if r is None:
+                raise last_exc or RuntimeError("Upstream stream connection failed")
+
             if r.status_code >= 400:
+                status_err = r.status_code
                 r.close()
-                raise HTTPException(status_code=r.status_code, detail=f"Upstream stream returned HTTP {r.status_code}")
+                raise HTTPException(status_code=status_err, detail=f"Upstream stream returned HTTP {status_err}")
 
             resp_headers = {
                 "Accept-Ranges": "bytes",
@@ -541,86 +568,21 @@ def stream_media(request: Request, path: Optional[str] = None, url: Optional[str
                 resp_headers["Content-Type"] = r.headers.get("Content-Type") or r.headers.get("content-type") or "video/mp4"
 
             upstream_cr = r.headers.get("Content-Range") or r.headers.get("content-range") or ""
-            m_cr = re.search(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", upstream_cr)
+            upstream_cl = r.headers.get("Content-Length") or r.headers.get("content-length") or ""
+            if upstream_cr:
+                resp_headers["Content-Range"] = upstream_cr
+            if upstream_cl:
+                resp_headers["Content-Length"] = upstream_cl
 
-            total_size: Optional[int] = None
-            final_end: Optional[int] = requested_end
-            if m_cr:
-                if m_cr.group(3).isdigit():
-                    total_size = int(m_cr.group(3))
-                    final_end = min(requested_end, total_size - 1) if requested_end is not None else (total_size - 1)
-                    resp_headers["Content-Range"] = f"bytes {start_byte}-{final_end}/{total_size}"
-                    resp_headers["Content-Length"] = str(max(0, final_end - start_byte + 1))
-                else:
-                    resp_headers["Content-Range"] = upstream_cr
-            else:
-                for k in ["Content-Length", "Content-Range"]:
-                    if k in r.headers:
-                        resp_headers[k] = r.headers[k]
-                    elif k.lower() in r.headers:
-                        resp_headers[k] = r.headers[k.lower()]
-
-            def iter_remote():
-                nonlocal r
-                cur_pos = start_byte
+            def iter_single_window():
                 try:
-                    # 1. Drain initial bounded 2 MB window
-                    try:
-                        for chunk in r.iter_content(chunk_size=64 * 1024):
-                            if chunk:
-                                cur_pos += len(chunk)
-                                yield chunk
-                    finally:
-                        try:
-                            r.close()
-                        except Exception:
-                            pass
-
-                    # If upstream did not support byte ranges or we already reached the end, stop
-                    if final_end is None or cur_pos > final_end:
-                        return
-
-                    # 2. Fetch subsequent 2 MB windows on demand while the client keeps reading
-                    retries = 0
-                    while cur_pos <= final_end:
-                        win_end = min(final_end, cur_pos + _REMOTE_CHUNK_WINDOW - 1)
-                        win_headers = dict(base_headers)
-                        win_headers["Range"] = f"bytes={cur_pos}-{win_end}"
-                        seg_resp = None
-                        try:
-                            seg_resp = _REMOTE_STREAM_SESSION.get(
-                                target_url, headers=win_headers, stream=True, timeout=(5, 15)
-                            )
-                            if seg_resp.status_code >= 400:
-                                seg_resp.close()
-                                break
-                            got_bytes = 0
-                            for chunk in seg_resp.iter_content(chunk_size=64 * 1024):
-                                if chunk:
-                                    got_bytes += len(chunk)
-                                    cur_pos += len(chunk)
-                                    yield chunk
-                            seg_resp.close()
-                            if got_bytes == 0:
-                                break
-                            retries = 0
-                        except GeneratorExit:
-                            if seg_resp is not None:
-                                try:
-                                    seg_resp.close()
-                                except Exception:
-                                    pass
-                            return
-                        except Exception as stream_err:
-                            if seg_resp is not None:
-                                try:
-                                    seg_resp.close()
-                                except Exception:
-                                    pass
-                            retries += 1
-                            if retries > 3:
-                                print(f"[StreamProxy] Remote chunk stream ended after retries: {stream_err}")
-                                break
+                    for chunk in r.iter_content(chunk_size=64 * 1024):
+                        if chunk:
+                            yield chunk
+                except GeneratorExit:
+                    return
+                except Exception as stream_err:
+                    print(f"[StreamProxy] Remote chunk read notice: {stream_err}")
                 finally:
                     try:
                         r.close()
@@ -628,8 +590,8 @@ def stream_media(request: Request, path: Optional[str] = None, url: Optional[str
                         pass
 
             return StreamingResponse(
-                iter_remote(),
-                status_code=206 if (range_header or r.status_code == 206) else r.status_code,
+                iter_single_window(),
+                status_code=206 if (r.status_code == 206 or upstream_cr) else r.status_code,
                 headers=resp_headers,
             )
         except HTTPException:
@@ -1787,11 +1749,20 @@ def get_video_info(url: str, refresh: bool = False):
             }
             pr0 = _REMOTE_STREAM_SESSION.get(test_url, headers={**hdr_base, "Range": "bytes=0-64"}, timeout=3.0)
             ok0 = pr0.status_code in (200, 206) and not pr0.content.startswith(b"#EXTM3U")
+            cr0 = pr0.headers.get("Content-Range") or pr0.headers.get("content-range") or ""
             pr0.close()
             if not ok0:
                 return False
-            # Also verify mid-stream byte-range seeking works (cookie-gated WEB URLs return 206 at byte 0 but 403 on seek!)
-            pr_seek = _REMOTE_STREAM_SESSION.get(test_url, headers={**hdr_base, "Range": "bytes=500000-500064"}, timeout=3.0)
+            # Also verify DEEP mid-stream byte-range seeking works (past YouTube's initial 2 MB burst!)
+            probe_offset = 500000
+            m_tot = re.search(r"/(\d+)$", cr0)
+            if m_tot:
+                tot_bytes = int(m_tot.group(1))
+                if tot_bytes > 1000000:
+                    probe_offset = min(tot_bytes - 128, max(500000, tot_bytes // 4))
+            pr_seek = _REMOTE_STREAM_SESSION.get(
+                test_url, headers={**hdr_base, "Range": f"bytes={probe_offset}-{probe_offset + 64}"}, timeout=3.0
+            )
             ok_seek = pr_seek.status_code in (200, 206, 416)
             pr_seek.close()
             return ok_seek

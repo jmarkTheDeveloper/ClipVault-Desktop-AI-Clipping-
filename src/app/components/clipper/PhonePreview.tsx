@@ -101,12 +101,23 @@ const CroppedVideo: React.FC<{
   onTimeUpdate?: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
   onLoadedMetadata?: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
   onSeeked?: (e: React.SyntheticEvent<HTMLVideoElement>) => void;
+  onWaiting?: () => void;
+  onPlaying?: () => void;
+  onStreamError?: () => void;
   label?: string;
-}> = ({ src, youtubeId, crop, isMuted, isPlaying = false, syncTime, videoRef, mirrorFromRef, onTimeUpdate, onLoadedMetadata, onSeeked, label }) => {
+}> = ({ src, youtubeId, crop, isMuted, isPlaying = false, syncTime, videoRef, mirrorFromRef, onTimeUpdate, onLoadedMetadata, onSeeked, onWaiting, onPlaying, onStreamError, label }) => {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cropRef = useRef(crop);
   cropRef.current = crop;
+
+  // Reset per-element retry counter whenever stream URL changes
+  useEffect(() => {
+    const vid = localVideoRef.current;
+    if (vid) {
+      vid.dataset.errRetries = "0";
+    }
+  }, [src]);
 
   // Single-decoder zero-desync canvas renderer: paints exact cropped region onto <canvas> for BOTH Top and Bottom!
   // Eliminates Electron 43 DirectComposition black-frame bug caused by >100% CSS-scaled <video> overlays.
@@ -200,6 +211,8 @@ const CroppedVideo: React.FC<{
           playsInline
           onTimeUpdate={onTimeUpdate}
           onSeeked={onSeeked}
+          onWaiting={onWaiting}
+          onPlaying={onPlaying}
           onLoadedMetadata={(e) => {
             if (typeof syncTime === "number" && syncTime > 0 && Math.abs(e.currentTarget.currentTime - syncTime) > 0.35) {
               try { e.currentTarget.currentTime = syncTime; } catch {}
@@ -209,6 +222,7 @@ const CroppedVideo: React.FC<{
           onCanPlay={(e) => {
             e.currentTarget.muted = isMuted;
             e.currentTarget.volume = 1.0;
+            if (onPlaying) onPlaying();
             if (isPlaying) {
               e.currentTarget.play().catch(() => {});
             } else {
@@ -218,7 +232,11 @@ const CroppedVideo: React.FC<{
           onError={(e) => {
             const target = e.currentTarget;
             const prevRetries = Number(target.dataset.errRetries || "0");
-            if (prevRetries >= 1) return;
+            if (prevRetries >= 1) {
+              // Escalate to PhonePreview so it refreshes expired/403 YouTube URLs via /api/video_info?refresh=true
+              if (onStreamError) onStreamError();
+              return;
+            }
             target.dataset.errRetries = String(prevRetries + 1);
             const resumeAt = target.currentTime > 1 ? target.currentTime : (syncTime || 0);
             setTimeout(() => {
@@ -237,7 +255,7 @@ const CroppedVideo: React.FC<{
                   }
                 } catch {}
               }
-            }, 700);
+            }, 600);
           }}
           className="absolute inset-0 w-full h-full object-fill pointer-events-none"
         />
@@ -1005,8 +1023,16 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
   // Synchronize play/pause state + exact timestamp across all video + companion audio elements in the preview
   useEffect(() => {
     const vids = containerRef.current?.querySelectorAll("video") || [];
-    const masterTime = (videoRef?.current && !isNaN(videoRef.current.currentTime) && videoRef.current.readyState >= 1)
-      ? videoRef.current.currentTime
+    const masterVid = videoRef?.current;
+    if (isPlaying && masterVid && (masterVid.error || masterVid.networkState === HTMLMediaElement.NETWORK_NO_SOURCE)) {
+      if (onRetryPreview) {
+        onRetryPreview();
+        return;
+      }
+      try { masterVid.load(); } catch {}
+    }
+    const masterTime = (masterVid && !isNaN(masterVid.currentTime) && masterVid.readyState >= 1)
+      ? masterVid.currentTime
       : currentTime;
     vids.forEach((v) => {
       if (v.getAttribute("data-background") !== "true" && v.readyState >= 1 && !v.seeking) {
@@ -1120,8 +1146,19 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
     const nextState = !isPlaying;
     setIsPlaying(nextState);
     const allVideos = containerRef.current?.querySelectorAll("video") || [];
-    const masterTime = (videoRef?.current && !isNaN(videoRef.current.currentTime) && videoRef.current.readyState >= 1)
-      ? videoRef.current.currentTime
+    const masterVid = videoRef?.current;
+    // If the master video died silently (expired URL / network error), refresh the stream immediately on Play!
+    if (nextState && masterVid && (masterVid.error || masterVid.networkState === HTMLMediaElement.NETWORK_NO_SOURCE)) {
+      if (onRetryPreview) {
+        onRetryPreview();
+        return;
+      }
+      try {
+        masterVid.load();
+      } catch {}
+    }
+    const masterTime = (masterVid && !isNaN(masterVid.currentTime) && masterVid.readyState >= 1)
+      ? masterVid.currentTime
       : currentTime;
     allVideos.forEach((vid) => {
       if (vid.getAttribute("data-background") !== "true" && vid.readyState >= 1 && !vid.seeking) {
@@ -1146,6 +1183,29 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
       }
     }
   };
+
+  // Watchdog: if master video stays stuck buffering (readyState < 2) for 10s while trying to play,
+  // automatically refresh the YouTube stream URL instead of freezing on "Buffering video..." forever.
+  useEffect(() => {
+    if (!isPlaying || !activeVideoUrl || isProcessing || streamError) return;
+    let stuckSeconds = 0;
+    const interval = setInterval(() => {
+      const vid = videoRef?.current;
+      if (!vid) return;
+      if (vid.error || vid.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
+        stuckSeconds += 5;
+      } else if (vid.readyState < 2 || vid.seeking) {
+        stuckSeconds += 2;
+      } else {
+        stuckSeconds = 0;
+      }
+      if (stuckSeconds >= 10) {
+        stuckSeconds = 0;
+        handleVideoStreamError();
+      }
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [isPlaying, activeVideoUrl, isProcessing, streamError]);
 
   const handleVideoAreaClick = (e: React.MouseEvent) => {
     if (isDraggingCaption) return;
@@ -1564,6 +1624,12 @@ export const PhonePreview: React.FC<PhonePreviewProps> = ({
                           isSeekingRef.current = false;
                           setIsBuffering(false);
                         }}
+                        onWaiting={() => setIsBuffering(true)}
+                        onPlaying={() => {
+                          setIsBuffering(false);
+                          setStreamError(false);
+                        }}
+                        onStreamError={handleVideoStreamError}
                         onLoadedMetadata={handleLoadedMetadata}
                         label="Top Crop (Amber)"
                       />
